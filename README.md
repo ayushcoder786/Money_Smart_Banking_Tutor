@@ -19,8 +19,12 @@
    - `POST /api/gemini/voice` — transcribe and answer recorded/uploaded spoken banking questions
    - `POST /api/gemini/tokenize` — count tokens & check context-window fit (`1,000,000` ctx)
    - `GET /api/gemini/tokenEconomics` — track token usage & estimated USD costs in MongoDB Atlas (`token_usage`)
-3. **React Frontend (`frontend/`)**
-   - `/login`, `/signup` (role selector + Admin invite code), `/dashboard`, `/tutor` (**Ask Tutor**, **Document Image**, **Voice Tutor** with browser `MediaRecorder` + SpeechSynthesis read-aloud, **Token Counter**, **Token Economics**), and `/admin`
+3. **RAG Implementation (`backend/controller/rag_controller.py`)**
+   - `POST /rag/documentupload` — upload banking documents (`PDF`, `TXT`, `MD`, `CSV`, `JSON`, or `PNG`/`JPG`/`WEBP` statement/loan/UPI screenshots via Gemini/Ollama OCR)
+   - `POST /rag/documentingestion` — chunk banking text and index `gemini-embedding-001` vectors (with local hash fallback) in MongoDB Atlas (`rag_documents` & `rag_chunks`)
+   - `POST /rag/rag` — hybrid semantic + lexical retrieval with RBAC scoping (`private` user docs + `global` admin knowledge base) and grounded, cited explanations
+4. **React Frontend (`frontend/`)**
+   - `/login`, `/signup` (role selector + Admin invite code), `/dashboard`, `/tutor` (**Ask Tutor**, **Document Image**, **Voice Tutor** with browser `MediaRecorder` + SpeechSynthesis read-aloud, **Document RAG**, **Token Counter**, **Token Economics**), and `/admin`
 
 ## Running Locally
 

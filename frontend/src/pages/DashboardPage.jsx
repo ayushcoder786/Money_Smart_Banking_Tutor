@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  FileSearch,
   FileText,
   KeyRound,
   Landmark,
@@ -53,6 +54,13 @@ const TUTOR_MODULES = [
     to: "/tutor?tab=image",
     description:
       "Upload statement/loan/UPI images or speak questions aloud in English, Hindi, or Hinglish.",
+  },
+  {
+    icon: FileSearch,
+    title: "Document RAG Q&A",
+    to: "/tutor?tab=rag",
+    description:
+      "Upload PDF, CSV, text, or image banking documents, ingest chunks, and ask cited RAG questions.",
   },
 ];
 

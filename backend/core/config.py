@@ -63,6 +63,8 @@ class Settings:
     cors_origins: tuple[str, ...]
     gemini_apikey: str
     gemini_model: str
+    gemini_embedding_model: str
+    rag_embedding_dim: int
     input_price_per_million: float
     output_price_per_million: float
     context_window: int
@@ -104,6 +106,12 @@ def get_settings() -> Settings:
         cors_origins=_build_cors_origins(),
         gemini_apikey=_env("gemini_apikey", "GEMINI_API_KEY"),
         gemini_model=_env("gemini_model", "GEMINI_MODEL", default="gemini-3.5-flash-lite"),
+        gemini_embedding_model=_env(
+            "gemini_embedding_model",
+            "GEMINI_EMBEDDING_MODEL",
+            default="gemini-embedding-001",
+        ),
+        rag_embedding_dim=int(_env("rag_embedding_dim", "RAG_EMBEDDING_DIM", default="768")),
         input_price_per_million=float(
             _env("input_price_per_million", "INPUT_PRICE_PER_MILLION", default="0.50")
         ),

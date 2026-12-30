@@ -98,6 +98,26 @@ def init_db() -> None:
         name="idx_token_usage_user_time",
     )
 
+    rag_documents = db["rag_documents"]
+    rag_documents.create_index(
+        [("owner_id", ASCENDING), ("created_at", DESCENDING)],
+        name="idx_rag_docs_owner_time",
+    )
+    rag_documents.create_index(
+        [("scope", ASCENDING), ("status", ASCENDING)],
+        name="idx_rag_docs_scope_status",
+    )
+
+    rag_chunks = db["rag_chunks"]
+    rag_chunks.create_index(
+        [("document_id", ASCENDING), ("chunk_index", ASCENDING)],
+        name="idx_rag_chunks_doc_idx",
+    )
+    rag_chunks.create_index(
+        [("owner_id", ASCENDING), ("scope", ASCENDING)],
+        name="idx_rag_chunks_owner_scope",
+    )
+
 
 def ping_db() -> bool:
     """Return True if the active MongoDB instance responds to ping."""
@@ -368,3 +388,158 @@ def get_token_economics(user_id: str | None = None, limit: int = 25) -> dict[str
         "by_feature": by_feature,
         "recent_usage": recent_usage,
     }
+
+
+def serialize_rag_document(doc: dict[str, Any]) -> dict[str, Any]:
+    """Convert a MongoDB `rag_documents` record into an API-friendly dictionary."""
+    return {
+        "document_id": str(doc["_id"]),
+        "owner_id": str(doc["owner_id"]),
+        "owner_email": doc["owner_email"],
+        "scope": doc.get("scope", "private"),
+        "title": doc["title"],
+        "filename": doc["filename"],
+        "mime_type": doc["mime_type"],
+        "document_type": doc.get("document_type", "general"),
+        "extraction_method": doc["extraction_method"],
+        "page_count": int(doc.get("page_count", 1)),
+        "char_count": int(doc.get("char_count", 0)),
+        "estimated_tokens": int(doc.get("estimated_tokens", 0)),
+        "extracted_text": doc.get("extracted_text", ""),
+        "status": doc.get("status", "uploaded"),
+        "chunk_count": int(doc.get("chunk_count", 0)),
+        "created_at": doc["created_at"],
+        "ingested_at": doc.get("ingested_at"),
+    }
+
+
+def create_rag_document(
+    *,
+    owner_id: str,
+    owner_email: str,
+    scope: str,
+    title: str,
+    filename: str,
+    mime_type: str,
+    file_size_bytes: int,
+    document_type: str,
+    extraction_method: str,
+    page_count: int,
+    extracted_text: str,
+    estimated_tokens: int,
+) -> dict[str, Any]:
+    """Persist an uploaded banking document and its extracted text in `rag_documents`."""
+    now_iso = utc_now_iso()
+    doc: dict[str, Any] = {
+        "owner_id": str(owner_id),
+        "owner_email": owner_email,
+        "scope": scope,
+        "title": title,
+        "filename": filename,
+        "mime_type": mime_type,
+        "file_size_bytes": int(file_size_bytes),
+        "document_type": document_type,
+        "extraction_method": extraction_method,
+        "page_count": int(page_count),
+        "char_count": len(extracted_text),
+        "estimated_tokens": int(estimated_tokens),
+        "extracted_text": extracted_text,
+        "status": "uploaded",
+        "chunk_count": 0,
+        "created_at": now_iso,
+        "ingested_at": None,
+    }
+    result = get_database()["rag_documents"].insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return serialize_rag_document(doc)
+
+
+def get_rag_document_by_id(document_id: str) -> dict[str, Any] | None:
+    """Fetch a RAG document record by ObjectId string."""
+    if not ObjectId.is_valid(document_id):
+        return None
+    doc = get_database()["rag_documents"].find_one({"_id": ObjectId(document_id)})
+    return serialize_rag_document(doc) if doc else None
+
+
+def list_rag_documents_for_ingestion(
+    *,
+    user_id: str,
+    role: str,
+    reingest: bool = False,
+) -> list[dict[str, Any]]:
+    """Return documents eligible for ingestion by the acting user or admin."""
+    if role == "admin":
+        filt: dict[str, Any] = {} if reingest else {"status": "uploaded"}
+    else:
+        filt = {"owner_id": str(user_id)}
+        if not reingest:
+            filt["status"] = "uploaded"
+
+    cursor = get_database()["rag_documents"].find(filt).sort("created_at", DESCENDING).limit(100)
+    return [serialize_rag_document(doc) for doc in cursor]
+
+
+def replace_rag_chunks(
+    *,
+    document_id: str,
+    chunks: list[dict[str, Any]],
+) -> None:
+    """Replace all indexed chunks for `document_id` in `rag_chunks`."""
+    col = get_database()["rag_chunks"]
+    col.delete_many({"document_id": str(document_id)})
+    if chunks:
+        col.insert_many(chunks)
+
+
+def mark_rag_document_ingested(
+    *,
+    document_id: str,
+    chunk_count: int,
+    embedding_model: str,
+    embedding_source: str,
+) -> dict[str, Any] | None:
+    """Update a RAG document status to `ingested` with chunk and embedding metadata."""
+    if not ObjectId.is_valid(document_id):
+        return None
+    updated = get_database()["rag_documents"].find_one_and_update(
+        {"_id": ObjectId(document_id)},
+        {
+            "$set": {
+                "status": "ingested",
+                "chunk_count": int(chunk_count),
+                "embedding_model": embedding_model,
+                "embedding_source": embedding_source,
+                "ingested_at": utc_now_iso(),
+            }
+        },
+        return_document=True,
+    )
+    return serialize_rag_document(updated) if updated else None
+
+
+def list_rag_chunks_for_query(
+    *,
+    user_id: str,
+    role: str,
+    document_ids: list[str] | None = None,
+    document_type: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch accessible ingested chunks for RAG retrieval with RBAC scoping."""
+    filt: dict[str, Any] = {}
+    if document_type:
+        filt["document_type"] = document_type
+
+    if document_ids:
+        filt["document_id"] = {"$in": [str(did) for did in document_ids]}
+    elif role != "admin":
+        filt["$or"] = [{"owner_id": str(user_id)}, {"scope": "global"}]
+
+    docs = list(get_database()["rag_chunks"].find(filt).limit(2000))
+    if role != "admin" and document_ids:
+        docs = [
+            d
+            for d in docs
+            if d.get("owner_id") == str(user_id) or d.get("scope") == "global"
+        ]
+    return docs

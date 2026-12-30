@@ -153,3 +153,68 @@ export function fetchTokenEconomics(token, scope = "me") {
     token,
   });
 }
+
+export async function uploadRagDocument(
+  token,
+  { file, documentType, title = "", scope = "private", visionProvider = "gemini" }
+) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("document_type", documentType);
+  form.append("title", title);
+  form.append("scope", scope);
+  form.append("vision_provider", visionProvider);
+
+  const resp = await fetch(`${API_BASE}/rag/documentupload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw new Error(parseApiError(data, resp.status));
+  }
+  return data;
+}
+
+export function ingestRagDocuments(
+  token,
+  { documentId = null, chunkSize = 800, chunkOverlap = 150, reingest = false } = {}
+) {
+  const body = {
+    chunk_size: Number(chunkSize),
+    chunk_overlap: Number(chunkOverlap),
+    reingest: Boolean(reingest),
+  };
+  if (documentId && documentId.trim()) {
+    body.document_id = documentId.trim();
+  }
+  return apiJson("/rag/documentingestion", {
+    method: "POST",
+    token,
+    body,
+  });
+}
+
+export function queryRagTutor(
+  token,
+  { query, topic = "general", language = "en", documentIds = null, documentType = null, topK = 4 }
+) {
+  const body = {
+    query,
+    topic,
+    language,
+    top_k: Number(topK),
+  };
+  if (Array.isArray(documentIds) && documentIds.length > 0) {
+    body.document_ids = documentIds;
+  }
+  if (documentType) {
+    body.document_type = documentType;
+  }
+  return apiJson("/rag/rag", {
+    method: "POST",
+    token,
+    body,
+  });
+}

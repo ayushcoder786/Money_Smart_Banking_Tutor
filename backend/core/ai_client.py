@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -44,6 +47,8 @@ def get_ai_config_summary() -> dict[str, Any]:
     return {
         "gemini": {
             "model": settings.gemini_model,
+            "embedding_model": settings.gemini_embedding_model,
+            "rag_embedding_dim": settings.rag_embedding_dim,
             "configured": settings.is_gemini_configured,
             "context_window": settings.context_window,
             "input_price_per_million": settings.input_price_per_million,
@@ -281,3 +286,129 @@ def ollama_analyze_image(
         "output_tokens": out_tok,
         "total_tokens": in_tok + out_tok,
     }, settings.ollama_model
+
+
+def local_hash_embedding(text: str, dim: int = 256) -> list[float]:
+    """Build a deterministic L2-normalized local feature vector for offline RAG fallback."""
+    vec = [0.0] * max(1, dim)
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    if not tokens:
+        return vec
+
+    features: list[str] = list(tokens)
+    for token in tokens:
+        if len(token) >= 4:
+            for idx in range(len(token) - 2):
+                features.append(f"3g:{token[idx:idx + 3]}")
+
+    for feat in features:
+        digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+        val = int.from_bytes(digest, "big")
+        bucket = val % dim
+        sign = 1.0 if ((val >> 8) & 1) == 0 else -1.0
+        vec[bucket] += sign
+
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm > 0.0:
+        vec = [round(v / norm, 6) for v in vec]
+    return vec
+
+
+def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+    """Compute cosine similarity between two equal-length vectors."""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return 0.0
+    dot = sum(a * b for a, b in zip(vec_a, vec_b))
+    norm_a = math.sqrt(sum(a * a for a in vec_a))
+    norm_b = math.sqrt(sum(b * b for b in vec_b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def gemini_embed_texts(
+    texts: list[str],
+    *,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+    timeout_seconds: float = 45.0,
+) -> tuple[list[list[float]], str, int]:
+    """Generate dense embeddings via Gemini `:batchEmbedContents`."""
+    if not texts:
+        settings = get_settings()
+        return [], settings.gemini_embedding_model, 0
+
+    settings = get_settings()
+    if not settings.is_gemini_configured:
+        raise AIConfigError(
+            "Gemini API key is not configured. Set a valid `gemini_apikey` in backend/.env."
+        )
+
+    model = settings.gemini_embedding_model
+    url = f"{GEMINI_API_BASE}/models/{model}:batchEmbedContents"
+    dim = settings.rag_embedding_dim
+    vectors: list[list[float]] = []
+
+    for start in range(0, len(texts), 50):
+        batch = texts[start : start + 50]
+        body = {
+            "requests": [
+                {
+                    "model": f"models/{model}",
+                    "content": {"parts": [{"text": chunk}]},
+                    "taskType": task_type,
+                    "outputDimensionality": dim,
+                }
+                for chunk in batch
+            ]
+        }
+        try:
+            with httpx.Client(timeout=timeout_seconds) as client:
+                resp = client.post(url, params={"key": settings.gemini_apikey}, json=body)
+        except httpx.HTTPError as exc:
+            raise AIProviderError(f"Failed to connect to Gemini Embeddings API: {exc}") from exc
+
+        _raise_for_gemini_http_error(resp)
+        payload = resp.json()
+        raw_embeddings = payload.get("embeddings") or []
+        if len(raw_embeddings) != len(batch):
+            raise AIProviderError("Gemini Embeddings API returned an unexpected embedding count.")
+        for item in raw_embeddings:
+            values = [float(x) for x in (item.get("values") or [])]
+            vectors.append(values)
+
+    est_tokens = sum(estimate_local_tokens(t) for t in texts)
+    return vectors, model, est_tokens
+
+
+def gemini_embed_query(
+    text: str,
+    *,
+    timeout_seconds: float = 20.0,
+) -> tuple[list[float], str, int]:
+    """Generate a query embedding via Gemini `:embedContent`."""
+    settings = get_settings()
+    if not settings.is_gemini_configured:
+        raise AIConfigError(
+            "Gemini API key is not configured. Set a valid `gemini_apikey` in backend/.env."
+        )
+
+    model = settings.gemini_embedding_model
+    url = f"{GEMINI_API_BASE}/models/{model}:embedContent"
+    body = {
+        "model": f"models/{model}",
+        "content": {"parts": [{"text": text}]},
+        "taskType": "RETRIEVAL_QUERY",
+        "outputDimensionality": settings.rag_embedding_dim,
+    }
+    try:
+        with httpx.Client(timeout=timeout_seconds) as client:
+            resp = client.post(url, params={"key": settings.gemini_apikey}, json=body)
+    except httpx.HTTPError as exc:
+        raise AIProviderError(f"Failed to connect to Gemini Embeddings API: {exc}") from exc
+
+    _raise_for_gemini_http_error(resp)
+    payload = resp.json()
+    values = [float(x) for x in ((payload.get("embedding") or {}).get("values") or [])]
+    if not values:
+        raise AIProviderError("Gemini Embeddings API returned an empty embedding vector.")
+    return values, model, estimate_local_tokens(text)

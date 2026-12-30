@@ -5,8 +5,11 @@ import {
   ArrowLeft,
   BarChart3,
   Calculator,
+  Database,
   FileImage,
+  FileSearch,
   Landmark,
+  Layers,
   LogOut,
   MessageSquareText,
   Mic,
@@ -24,8 +27,11 @@ import {
   askVoiceTutor,
   fetchHealthSummary,
   fetchTokenEconomics,
+  ingestRagDocuments,
+  queryRagTutor,
   streamBankingTutor,
   tokenizeText,
+  uploadRagDocument,
 } from "../api/tutorApi";
 import { useAuth } from "../context/AuthContext";
 
@@ -33,6 +39,7 @@ const TABS = [
   { id: "ask", label: "Ask Tutor", icon: MessageSquareText },
   { id: "image", label: "Document Image", icon: FileImage },
   { id: "voice", label: "Voice Tutor", icon: Mic },
+  { id: "rag", label: "Document RAG", icon: FileSearch },
   { id: "tokenize", label: "Token Counter", icon: Calculator },
   { id: "economics", label: "Token Economics", icon: BarChart3 },
 ];
@@ -129,6 +136,30 @@ export default function TutorPage() {
   const [econLoading, setEconLoading] = useState(false);
   const [econError, setEconError] = useState("");
   const [econData, setEconData] = useState(null);
+
+  // Document RAG state
+  const [ragFile, setRagFile] = useState(null);
+  const [ragDocType, setRagDocType] = useState("statement");
+  const [ragTitle, setRagTitle] = useState("");
+  const [ragScope, setRagScope] = useState("private");
+  const [ragVisionProvider, setRagVisionProvider] = useState("gemini");
+  const [ragUploadLoading, setRagUploadLoading] = useState(false);
+  const [ragUploadError, setRagUploadError] = useState("");
+  const [ragUploadResult, setRagUploadResult] = useState(null);
+
+  const [ragDocId, setRagDocId] = useState("");
+  const [ragChunkSize, setRagChunkSize] = useState(800);
+  const [ragChunkOverlap, setRagChunkOverlap] = useState(150);
+  const [ragIngestLoading, setRagIngestLoading] = useState(false);
+  const [ragIngestError, setRagIngestError] = useState("");
+  const [ragIngestResult, setRagIngestResult] = useState(null);
+
+  const [ragQuery, setRagQuery] = useState("");
+  const [ragTopic, setRagTopic] = useState("statements");
+  const [ragFilterDocOnly, setRagFilterDocOnly] = useState(false);
+  const [ragQueryLoading, setRagQueryLoading] = useState(false);
+  const [ragQueryError, setRagQueryError] = useState("");
+  const [ragResult, setRagResult] = useState(null);
 
   const isAdmin = user?.role === "admin";
 
@@ -348,6 +379,77 @@ export default function TutorPage() {
       setEconError(err.message || "Failed to fetch token economics.");
     } finally {
       setEconLoading(false);
+    }
+  }
+
+  async function handleRagUpload(e) {
+    e.preventDefault();
+    if (!ragFile) {
+      setRagUploadError("Please choose a PDF, TXT, CSV, JSON, or image banking document.");
+      return;
+    }
+    setRagUploadError("");
+    setRagUploadResult(null);
+    setRagUploadLoading(true);
+    try {
+      const res = await uploadRagDocument(token, {
+        file: ragFile,
+        documentType: ragDocType,
+        title: ragTitle,
+        scope: isAdmin ? ragScope : "private",
+        visionProvider: ragVisionProvider,
+      });
+      setRagUploadResult(res);
+      setRagDocId(res.document_id);
+    } catch (err) {
+      setRagUploadError(err.message || "Document upload failed.");
+    } finally {
+      setRagUploadLoading(false);
+    }
+  }
+
+  async function handleRagIngest(e) {
+    e.preventDefault();
+    setRagIngestError("");
+    setRagIngestResult(null);
+    setRagIngestLoading(true);
+    try {
+      const res = await ingestRagDocuments(token, {
+        documentId: ragDocId || null,
+        chunkSize: ragChunkSize,
+        chunkOverlap: ragChunkOverlap,
+        reingest: Boolean(ragDocId),
+      });
+      setRagIngestResult(res);
+    } catch (err) {
+      setRagIngestError(err.message || "Document ingestion failed.");
+    } finally {
+      setRagIngestLoading(false);
+    }
+  }
+
+  async function handleRagQuerySubmit(e) {
+    e.preventDefault();
+    if (!ragQuery.trim()) {
+      setRagQueryError("Please enter a banking question to query ingested documents.");
+      return;
+    }
+    setRagQueryError("");
+    setRagResult(null);
+    setRagQueryLoading(true);
+    try {
+      const res = await queryRagTutor(token, {
+        query: ragQuery,
+        topic: ragTopic,
+        language,
+        documentIds: ragFilterDocOnly && ragDocId.trim() ? [ragDocId.trim()] : null,
+        topK: 4,
+      });
+      setRagResult(res);
+    } catch (err) {
+      setRagQueryError(err.message || "RAG query failed.");
+    } finally {
+      setRagQueryLoading(false);
     }
   }
 
@@ -761,7 +863,334 @@ export default function TutorPage() {
           </section>
         )}
 
-        {/* TAB 4: TOKENIZER */}
+        {/* TAB 4: DOCUMENT RAG */}
+        {activeTab === "rag" && (
+          <div className="rag-stack">
+            <section className="info-card">
+              <div className="tutor-section-head">
+                <div>
+                  <h2>1. Upload Banking Document</h2>
+                  <p>
+                    Extract text from PDF, TXT, CSV, JSON, or statement/loan/UPI screenshots (
+                    <code>POST /rag/documentupload</code>).
+                  </p>
+                </div>
+                {isAdmin && (
+                  <div className="lang-select-inline">
+                    <label htmlFor="rag-scope">Visibility</label>
+                    <select
+                      id="rag-scope"
+                      value={ragScope}
+                      onChange={(e) => setRagScope(e.target.value)}
+                    >
+                      <option value="private">Private (My Docs)</option>
+                      <option value="global">Global KB (All Users)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="pill-row">
+                {DOC_TYPES.map((d) => (
+                  <button
+                    key={d.value}
+                    type="button"
+                    className={`topic-pill ${ragDocType === d.value ? "active" : ""}`}
+                    onClick={() => setRagDocType(d.value)}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+
+              {ragUploadError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{ragUploadError}</span>
+                </div>
+              )}
+
+              <form className="tutor-form" onSubmit={handleRagUpload}>
+                <div className="rag-inline-fields">
+                  <input
+                    type="text"
+                    className="plain-input"
+                    placeholder="Optional document title (e.g. HDFC Savings Statement Oct 2026)"
+                    value={ragTitle}
+                    onChange={(e) => setRagTitle(e.target.value)}
+                    disabled={ragUploadLoading}
+                  />
+                  <select
+                    className="plain-select"
+                    value={ragVisionProvider}
+                    onChange={(e) => setRagVisionProvider(e.target.value)}
+                    title="Vision OCR engine used when uploading an image"
+                  >
+                    <option value="gemini">Image OCR: Gemini</option>
+                    <option value="ollama">Image OCR: Ollama</option>
+                  </select>
+                </div>
+
+                <label className="upload-dropzone">
+                  <Upload size={22} />
+                  <span>
+                    {ragFile
+                      ? `Selected: ${ragFile.name} (${Math.round(ragFile.size / 1024)} KB)`
+                      : "Choose PDF, TXT, MD, CSV, JSON, or PNG/JPG/WEBP document (max 15 MB)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,.txt,.md,.csv,.json,image/png,image/jpeg,image/webp"
+                    onChange={(e) => setRagFile(e.target.files?.[0] ?? null)}
+                  />
+                </label>
+
+                <div className="tutor-form-actions right">
+                  <button
+                    type="submit"
+                    className="primary-btn compact-btn"
+                    disabled={ragUploadLoading}
+                  >
+                    <Upload size={15} />
+                    <span>{ragUploadLoading ? "Uploading..." : "Upload & Extract Text"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {ragUploadResult && (
+                <div className="answer-box">
+                  <div className="answer-toolbar">
+                    <strong>
+                      Uploaded: {ragUploadResult.title} ({ragUploadResult.extraction_method})
+                    </strong>
+                    <span className="event-pill">{ragUploadResult.status}</span>
+                  </div>
+                  <div className="usage-footer mono">
+                    ID: {ragUploadResult.document_id} • {ragUploadResult.char_count} chars • ~
+                    {ragUploadResult.estimated_tokens} tokens • Scope: {ragUploadResult.scope}
+                  </div>
+                  <div className="rag-preview-snippet">{ragUploadResult.preview}</div>
+                </div>
+              )}
+            </section>
+
+            <section className="info-card">
+              <div className="tutor-section-head">
+                <div>
+                  <h2>2. Ingest &amp; Vectorize Chunks</h2>
+                  <p>
+                    Chunk extracted text and index embeddings in MongoDB Atlas (
+                    <code>POST /rag/documentingestion</code>).
+                  </p>
+                </div>
+              </div>
+
+              {ragIngestError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{ragIngestError}</span>
+                </div>
+              )}
+
+              <form className="tutor-form" onSubmit={handleRagIngest}>
+                <div className="rag-ingest-grid">
+                  <div>
+                    <label className="rag-field-label" htmlFor="rag-doc-id">
+                      Document ID (leave blank for all pending)
+                    </label>
+                    <input
+                      id="rag-doc-id"
+                      type="text"
+                      className="plain-input mono"
+                      placeholder="Auto-filled after upload"
+                      value={ragDocId}
+                      onChange={(e) => setRagDocId(e.target.value)}
+                      disabled={ragIngestLoading}
+                    />
+                  </div>
+                  <div>
+                    <label className="rag-field-label" htmlFor="rag-chunk-size">
+                      Chunk Size (chars)
+                    </label>
+                    <input
+                      id="rag-chunk-size"
+                      type="number"
+                      min={200}
+                      max={3000}
+                      className="plain-input mono"
+                      value={ragChunkSize}
+                      onChange={(e) => setRagChunkSize(e.target.value)}
+                      disabled={ragIngestLoading}
+                    />
+                  </div>
+                  <div>
+                    <label className="rag-field-label" htmlFor="rag-chunk-overlap">
+                      Overlap (chars)
+                    </label>
+                    <input
+                      id="rag-chunk-overlap"
+                      type="number"
+                      min={0}
+                      max={600}
+                      className="plain-input mono"
+                      value={ragChunkOverlap}
+                      onChange={(e) => setRagChunkOverlap(e.target.value)}
+                      disabled={ragIngestLoading}
+                    />
+                  </div>
+                </div>
+
+                <div className="tutor-form-actions right">
+                  <button
+                    type="submit"
+                    className="primary-btn compact-btn"
+                    disabled={ragIngestLoading}
+                  >
+                    <Layers size={15} />
+                    <span>{ragIngestLoading ? "Ingesting..." : "Ingest Document Chunks"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {ragIngestResult && (
+                <div className="answer-box">
+                  <div className="answer-toolbar">
+                    <strong>
+                      <Database size={15} /> {ragIngestResult.total_documents_ingested} document(s)
+                      indexed into {ragIngestResult.total_chunks_created} chunks
+                    </strong>
+                    <span className="event-pill">{ragIngestResult.embedding_source}</span>
+                  </div>
+                  <div className="usage-footer mono">
+                    Embedding Model: {ragIngestResult.embedding_model} • Est. Cost: $
+                    {Number(ragIngestResult.estimated_cost_usd).toFixed(6)}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <section className="info-card">
+              <div className="tutor-section-head">
+                <div>
+                  <h2>3. Ask Grounded Banking RAG Question</h2>
+                  <p>
+                    Retrieve matching chunks and get citation-backed explanations (
+                    <code>POST /rag/rag</code>).
+                  </p>
+                </div>
+                <div className="lang-select-inline">
+                  <label htmlFor="rag-language">Language</label>
+                  <select
+                    id="rag-language"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value)}
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l.value} value={l.value}>
+                        {l.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="pill-row">
+                {TOPICS.map((t) => (
+                  <button
+                    key={t.value}
+                    type="button"
+                    className={`topic-pill ${ragTopic === t.value ? "active" : ""}`}
+                    onClick={() => setRagTopic(t.value)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {ragQueryError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{ragQueryError}</span>
+                </div>
+              )}
+
+              <form className="tutor-form" onSubmit={handleRagQuerySubmit}>
+                <textarea
+                  rows={3}
+                  placeholder="Ask a question grounded in your uploaded statement, loan sheet, or UPI document..."
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                  disabled={ragQueryLoading}
+                />
+                <div className="tutor-form-actions">
+                  <label className="stream-toggle">
+                    <input
+                      type="checkbox"
+                      checked={ragFilterDocOnly}
+                      onChange={(e) => setRagFilterDocOnly(e.target.checked)}
+                      disabled={!ragDocId.trim()}
+                    />
+                    <span>Restrict search to current Document ID only</span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    className="primary-btn compact-btn"
+                    disabled={ragQueryLoading}
+                  >
+                    <FileSearch size={15} />
+                    <span>{ragQueryLoading ? "Searching & Answering..." : "Ask Document RAG"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {ragResult && (
+                <div className="answer-box">
+                  <div className="answer-toolbar">
+                    <strong>Grounded RAG Answer ({ragResult.retrieved_chunks} sources cited)</strong>
+                    <button
+                      type="button"
+                      className="outline-btn"
+                      onClick={() => toggleSpeak(ragResult.answer)}
+                    >
+                      {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                      <span>{speaking ? "Stop Voice" : "Listen Aloud"}</span>
+                    </button>
+                  </div>
+                  <div className="answer-text">{ragResult.answer}</div>
+
+                  {ragResult.sources?.length > 0 && (
+                    <div className="rag-sources-list">
+                      <strong>Retrieved Sources</strong>
+                      {ragResult.sources.map((src) => (
+                        <div key={`${src.document_id}-${src.chunk_index}`} className="rag-source-card">
+                          <div className="rag-source-meta">
+                            <span>
+                              <strong>[{src.citation}] {src.title}</strong> ({src.document_type} •{" "}
+                              {src.scope})
+                            </span>
+                            <span className="mono">
+                              chunk #{src.chunk_index} • score {src.score}
+                            </span>
+                          </div>
+                          <p>{src.excerpt}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="usage-footer mono">
+                    LLM: {ragResult.model} • Embed: {ragResult.embedding_model} (
+                    {ragResult.embedding_source}) • {ragResult.usage.total_tokens} tokens • $
+                    {Number(ragResult.estimated_cost_usd).toFixed(6)}
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 5: TOKENIZER */}
         {activeTab === "tokenize" && (
           <section className="info-card">
             <div className="tutor-section-head">
