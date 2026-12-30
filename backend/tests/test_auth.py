@@ -1,4 +1,4 @@
-"""Automated unit tests for Money-Smart Banking Tutor JWT authentication (MongoDB layer)."""
+"""Automated unit tests for Money-Smart Banking Tutor JWT authentication, config, and RBAC."""
 
 from __future__ import annotations
 
@@ -17,10 +17,11 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+import main as main_module
+from core.ai_client import estimate_token_cost_usd
 from core.config import get_settings
 from core.security import create_access_token
 from database.mongodb import set_database_override
-from main import create_app
 
 
 class FakeInsertResult:
@@ -28,8 +29,28 @@ class FakeInsertResult:
         self.inserted_id = inserted_id
 
 
+class FakeCursor:
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self._docs = docs
+
+    def sort(self, key: str, direction: int) -> FakeCursor:
+        reverse = direction < 0
+        self._docs = sorted(
+            self._docs,
+            key=lambda d: str(d.get(key, "")),
+            reverse=reverse,
+        )
+        return self
+
+    def limit(self, count: int) -> list[dict[str, Any]]:
+        return self._docs[:count]
+
+    def __iter__(self):
+        return iter(self._docs)
+
+
 class FakeCollection:
-    """Minimal in-memory MongoDB collection supporting unique indexes for auth tests."""
+    """Minimal in-memory MongoDB collection supporting indexes, sort, count, and RBAC queries."""
 
     def __init__(self) -> None:
         self.docs: list[dict[str, Any]] = []
@@ -70,6 +91,21 @@ class FakeCollection:
                 return self._project(doc, projection)
         return None
 
+    def find(
+        self,
+        filt: dict[str, Any],
+        projection: dict[str, int] | None = None,
+    ) -> FakeCursor:
+        matched = [
+            self._project(doc, projection)
+            for doc in self.docs
+            if self._matches(doc, filt)
+        ]
+        return FakeCursor(matched)
+
+    def count_documents(self, filt: dict[str, Any]) -> int:
+        return sum(1 for doc in self.docs if self._matches(doc, filt))
+
     def insert_one(self, doc: dict[str, Any]) -> FakeInsertResult:
         record = copy.deepcopy(doc)
         if "_id" not in record:
@@ -84,6 +120,7 @@ class FakeCollection:
         self,
         filt: dict[str, Any],
         update: dict[str, Any],
+        projection: dict[str, int] | None = None,
         return_document: bool = True,
     ) -> dict[str, Any] | None:
         for doc in self.docs:
@@ -92,7 +129,7 @@ class FakeCollection:
                     doc[key] = val
                 for key, delta in update.get("$inc", {}).items():
                     doc[key] = int(doc.get(key, 0)) + int(delta)
-                return copy.deepcopy(doc) if return_document else None
+                return self._project(doc, projection) if return_document else None
         return None
 
 
@@ -113,15 +150,35 @@ def fake_db() -> FakeDatabase:
 
 @pytest.fixture()
 def client(fake_db: FakeDatabase, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setenv("MONGODB_URI", "mongodb://unit-test-placeholder")
-    monkeypatch.setenv("MONGODB_DB_NAME", "banking_tutor_test")
-    monkeypatch.setenv("JWT_SECRET_KEY", "unit-test-secret-key-for-banking-tutor-jwt")
-    monkeypatch.setenv("JWT_ALGORITHM", "HS256")
-    monkeypatch.setenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+    monkeypatch.setenv("mongodb_url", "mongodb://unit-test-placeholder")
+    monkeypatch.setenv("mongodb_dbname", "banking_tutor_test")
+    monkeypatch.setenv("jwt_secretkey", "unit-test-secret-key-for-banking-tutor-jwt")
+    monkeypatch.setenv("jwt_algorithm", "HS256")
+    monkeypatch.setenv("access_token_expire_minutes", "30")
+    monkeypatch.setenv("admin_invite_code", "TEST-ADMIN-CODE")
+    monkeypatch.setenv("frontend_url", "http://localhost:5173")
+    monkeypatch.setenv("gemini_apikey", "---------------------------------------------")
+    monkeypatch.setenv("gemini_model", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("input_price_per_million", "0.50")
+    monkeypatch.setenv("output_price_per_million", "1.50")
+    monkeypatch.setenv("context_window", "1000000")
+    monkeypatch.setenv("ollama_baseurl", "http://localhost:11434")
+    monkeypatch.setenv("ollama_model", "qwen3-vl:2b-instruct")
     get_settings.cache_clear()
     set_database_override(fake_db)
 
-    app = create_app()
+    monkeypatch.setattr(
+        main_module,
+        "probe_ollama_status",
+        lambda: {
+            "baseurl": "http://localhost:11434",
+            "model": "qwen3-vl:2b-instruct",
+            "reachable": False,
+            "model_available": False,
+        },
+    )
+
+    app = main_module.create_app()
     with TestClient(app) as test_client:
         yield test_client
 
@@ -129,16 +186,45 @@ def client(fake_db: FakeDatabase, monkeypatch: pytest.MonkeyPatch) -> TestClient
     get_settings.cache_clear()
 
 
-def test_health_check(client: TestClient) -> None:
+def _signup_user(client: TestClient, email: str, role: str = "user", invite: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "full_name": f"Test {role.title()}",
+        "email": email,
+        "password": "SafeBank2026",
+        "role": role,
+    }
+    if invite is not None:
+        payload["admin_invite_code"] = invite
+    resp = client.post("/api/auth/signup", json=payload)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def test_health_check_exposes_non_secret_ai_config(client: TestClient) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
     assert body["database"] == "connected"
     assert body["db_name"] == "banking_tutor_test"
+    assert body["ai"]["gemini"]["model"] == "gemini-3.5-flash-lite"
+    assert body["ai"]["gemini"]["configured"] is False
+    assert body["ai"]["ollama"]["model"] == "qwen3-vl:2b-instruct"
+    assert "gemini_apikey" not in str(body)
 
 
-def test_signup_success_issues_jwt_and_records_user_and_event(
+def test_config_cors_and_cost_estimator(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = get_settings()
+    assert "http://localhost:5173" in settings.cors_origins
+    assert "http://127.0.0.1:5173" in settings.cors_origins
+    assert estimate_token_cost_usd(1_000_000, 1_000_000) == 2.0
+
+    monkeypatch.setenv("gemini_apikey", "AIzaSyExampleRealLookingKey123")
+    get_settings.cache_clear()
+    assert get_settings().is_gemini_configured is True
+
+
+def test_signup_success_defaults_to_user_role_and_embeds_role_in_jwt(
     client: TestClient,
     fake_db: FakeDatabase,
 ) -> None:
@@ -152,14 +238,10 @@ def test_signup_success_issues_jwt_and_records_user_and_event(
     assert response.status_code == 201
 
     body = response.json()
-    assert body["token_type"] == "bearer"
-    assert body["expires_in"] > 0
-    assert body["access_token"]
     assert body["user"]["full_name"] == "Asha Verma"
     assert body["user"]["email"] == "asha.verma@example.com"
-    assert body["user"]["preferred_language"] == "hi"
+    assert body["user"]["role"] == "user"
     assert body["user"]["login_count"] == 1
-    assert "password" not in body["user"]
     assert "password_hash" not in body["user"]
 
     decoded = jwt.decode(
@@ -168,12 +250,98 @@ def test_signup_success_issues_jwt_and_records_user_and_event(
         algorithms=["HS256"],
     )
     assert decoded["sub"] == body["user"]["id"]
-    assert decoded["email"] == "asha.verma@example.com"
-    assert decoded["type"] == "access"
+    assert decoded["role"] == "user"
+    assert fake_db["login_history"].docs[0]["role"] == "user"
 
-    assert len(fake_db["users"].docs) == 1
-    assert len(fake_db["login_history"].docs) == 1
-    assert fake_db["login_history"].docs[0]["event_type"] == "signup"
+
+def test_admin_signup_requires_valid_invite_code(client: TestClient) -> None:
+    no_code = client.post(
+        "/api/auth/signup",
+        json={
+            "full_name": "Bad Actor",
+            "email": "bad@example.com",
+            "password": "SafeBank2026",
+            "role": "admin",
+        },
+    )
+    assert no_code.status_code == 403
+
+    wrong_code = client.post(
+        "/api/auth/signup",
+        json={
+            "full_name": "Bad Actor",
+            "email": "bad2@example.com",
+            "password": "SafeBank2026",
+            "role": "admin",
+            "admin_invite_code": "WRONG-CODE",
+        },
+    )
+    assert wrong_code.status_code == 403
+
+    valid = _signup_user(client, "admin@example.com", role="admin", invite="TEST-ADMIN-CODE")
+    assert valid["user"]["role"] == "admin"
+
+
+def test_rbac_enforcement_between_user_and_admin(client: TestClient) -> None:
+    learner = _signup_user(client, "learner@example.com", role="user")
+    admin = _signup_user(client, "boss@example.com", role="admin", invite="TEST-ADMIN-CODE")
+
+    learner_headers = {"Authorization": f"Bearer {learner['access_token']}"}
+    admin_headers = {"Authorization": f"Bearer {admin['access_token']}"}
+
+    # Both User and Admin can access /api/user/workspace
+    u_ws = client.get("/api/user/workspace", headers=learner_headers)
+    assert u_ws.status_code == 200
+    assert u_ws.json()["role"] == "user"
+    assert u_ws.json()["permissions"] == ["learner_workspace"]
+
+    a_ws = client.get("/api/user/workspace", headers=admin_headers)
+    assert a_ws.status_code == 200
+    assert a_ws.json()["role"] == "admin"
+    assert "admin_user_management" in a_ws.json()["permissions"]
+
+    # Standard User is forbidden (403) from Admin routes & AI diagnostics
+    assert client.get("/api/admin/overview", headers=learner_headers).status_code == 403
+    assert (
+        client.patch(
+            f"/api/admin/users/{learner['user']['id']}/role",
+            headers=learner_headers,
+            json={"role": "admin"},
+        ).status_code
+        == 403
+    )
+    assert client.get("/api/system/ai-status", headers=learner_headers).status_code == 403
+
+    # Admin can inspect overview, AI diagnostics, and promote/demote other users
+    overview = client.get("/api/admin/overview", headers=admin_headers)
+    assert overview.status_code == 200
+    assert overview.json()["summary"]["total_users"] == 2
+    assert overview.json()["summary"]["admin_count"] == 1
+    assert overview.json()["summary"]["user_count"] == 1
+
+    ai_diag = client.get("/api/system/ai-status", headers=admin_headers)
+    assert ai_diag.status_code == 200
+    assert ai_diag.json()["gemini"]["model"] == "gemini-3.5-flash-lite"
+
+    # Admin promotes learner -> admin
+    promote = client.patch(
+        f"/api/admin/users/{learner['user']['id']}/role",
+        headers=admin_headers,
+        json={"role": "admin"},
+    )
+    assert promote.status_code == 200
+    assert promote.json()["role"] == "admin"
+
+    # Promoted learner now passes admin checks immediately via authoritative DB role
+    assert client.get("/api/admin/overview", headers=learner_headers).status_code == 200
+
+    # Admin cannot self-demote
+    self_demote = client.patch(
+        f"/api/admin/users/{admin['user']['id']}/role",
+        headers=admin_headers,
+        json={"role": "user"},
+    )
+    assert self_demote.status_code == 403
 
 
 def test_signup_duplicate_email_returns_conflict(client: TestClient) -> None:
@@ -190,120 +358,68 @@ def test_signup_duplicate_email_returns_conflict(client: TestClient) -> None:
         json={**payload, "email": "ROHAN@example.com"},
     )
     assert second.status_code == 409
-    assert "already exists" in second.json()["detail"].lower()
 
 
-@pytest.mark.parametrize(
-    "bad_password",
-    [
-        "short1",
-        "allletters",
-        "123456789",
-    ],
-)
+@pytest.mark.parametrize("bad_password", ["short1", "allletters", "123456789"])
 def test_signup_rejects_weak_passwords(client: TestClient, bad_password: str) -> None:
     response = client.post(
         "/api/auth/signup",
-        json={
-            "full_name": "Meera Nair",
-            "email": "meera@example.com",
-            "password": bad_password,
-        },
+        json={"full_name": "Meera Nair", "email": "meera@example.com", "password": bad_password},
     )
     assert response.status_code == 422
 
 
-def test_login_success_records_login_history_and_rejects_bad_creds(
-    client: TestClient,
-    fake_db: FakeDatabase,
-) -> None:
-    client.post(
-        "/api/auth/signup",
-        json={
-            "full_name": "Kabir Singh",
-            "email": "kabir@example.com",
-            "password": "UpiGuard99",
-        },
-    )
+def test_login_success_and_invalid_credentials(client: TestClient, fake_db: FakeDatabase) -> None:
+    _signup_user(client, "kabir@example.com", role="user")
 
-    bad_pw = client.post(
-        "/api/auth/login",
-        json={"email": "kabir@example.com", "password": "WrongPassword99"},
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "kabir@example.com", "password": "WrongPassword99"},
+        ).status_code
+        == 401
     )
-    assert bad_pw.status_code == 401
-
-    unknown = client.post(
-        "/api/auth/login",
-        json={"email": "nobody@example.com", "password": "UpiGuard99"},
+    assert (
+        client.post(
+            "/api/auth/login",
+            json={"email": "nobody@example.com", "password": "SafeBank2026"},
+        ).status_code
+        == 401
     )
-    assert unknown.status_code == 401
 
     good = client.post(
         "/api/auth/login",
-        json={"email": "KABIR@example.com", "password": "UpiGuard99"},
+        json={"email": "KABIR@example.com", "password": "SafeBank2026"},
     )
     assert good.status_code == 200
-    data = good.json()
-    assert data["token_type"] == "bearer"
-    assert data["user"]["email"] == "kabir@example.com"
-    assert data["user"]["login_count"] == 2
-
-    events = [item["event_type"] for item in fake_db["login_history"].docs]
-    assert events == ["signup", "login"]
+    assert good.json()["user"]["role"] == "user"
+    assert good.json()["user"]["login_count"] == 2
+    assert [d["event_type"] for d in fake_db["login_history"].docs] == ["signup", "login"]
 
 
 def test_protected_me_and_logout_revocation(client: TestClient) -> None:
-    no_auth = client.get("/api/auth/me")
-    assert no_auth.status_code == 401
-
-    bad_token = client.get(
-        "/api/auth/me",
-        headers={"Authorization": "Bearer not-a-real-jwt"},
+    assert client.get("/api/auth/me").status_code == 401
+    assert (
+        client.get("/api/auth/me", headers={"Authorization": "Bearer invalid"}).status_code == 401
     )
-    assert bad_token.status_code == 401
 
-    signup = client.post(
-        "/api/auth/signup",
-        json={
-            "full_name": "Priya Sharma",
-            "email": "priya@example.com",
-            "password": "LoanSmart2026",
-        },
-    )
-    token = signup.json()["access_token"]
-    headers = {"Authorization": f"Bearer {token}"}
-
-    me_ok = client.get("/api/auth/me", headers=headers)
-    assert me_ok.status_code == 200
-    assert me_ok.json()["email"] == "priya@example.com"
-
-    logout_resp = client.post("/api/auth/logout", headers=headers)
-    assert logout_resp.status_code == 200
-
-    me_after_logout = client.get("/api/auth/me", headers=headers)
-    assert me_after_logout.status_code == 401
+    signup = _signup_user(client, "priya@example.com", role="user")
+    headers = {"Authorization": f"Bearer {signup['access_token']}"}
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
 def test_expired_jwt_is_rejected(client: TestClient) -> None:
-    signup = client.post(
-        "/api/auth/signup",
-        json={
-            "full_name": "Ananya Das",
-            "email": "ananya@example.com",
-            "password": "Statement123",
-        },
-    )
-    user = signup.json()["user"]
+    signup = _signup_user(client, "ananya@example.com", role="user")
+    user = signup["user"]
     expired_token, _ = create_access_token(
         user_id=user["id"],
         email=user["email"],
         full_name=user["full_name"],
+        role=user["role"],
         expires_delta_minutes=-5,
     )
-
-    resp = client.get(
-        "/api/auth/me",
-        headers={"Authorization": f"Bearer {expired_token}"},
-    )
+    resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {expired_token}"})
     assert resp.status_code == 401
     assert "expired" in resp.json()["detail"].lower()

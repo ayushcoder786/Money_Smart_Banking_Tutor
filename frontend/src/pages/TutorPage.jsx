@@ -1,0 +1,934 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  AlertCircle,
+  ArrowLeft,
+  BarChart3,
+  Calculator,
+  FileImage,
+  Landmark,
+  LogOut,
+  MessageSquareText,
+  Mic,
+  Send,
+  Shield,
+  Square,
+  Upload,
+  UserCheck,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import {
+  analyzeDocumentImage,
+  askBankingTutor,
+  askVoiceTutor,
+  fetchHealthSummary,
+  fetchTokenEconomics,
+  streamBankingTutor,
+  tokenizeText,
+} from "../api/tutorApi";
+import { useAuth } from "../context/AuthContext";
+
+const TABS = [
+  { id: "ask", label: "Ask Tutor", icon: MessageSquareText },
+  { id: "image", label: "Document Image", icon: FileImage },
+  { id: "voice", label: "Voice Tutor", icon: Mic },
+  { id: "tokenize", label: "Token Counter", icon: Calculator },
+  { id: "economics", label: "Token Economics", icon: BarChart3 },
+];
+
+const TOPICS = [
+  { value: "statements", label: "Bank Statements" },
+  { value: "loans", label: "Loans & EMIs" },
+  { value: "upi_safety", label: "UPI Safety" },
+  { value: "general", label: "General Banking" },
+];
+
+const DOC_TYPES = [
+  { value: "statement", label: "Bank Statement" },
+  { value: "loan", label: "Loan / EMI Sheet" },
+  { value: "upi", label: "UPI Screenshot / QR" },
+  { value: "general", label: "Other Financial Doc" },
+];
+
+const LANGUAGES = [
+  { value: "en", label: "English" },
+  { value: "hi", label: "Hindi" },
+  { value: "hinglish", label: "Hinglish" },
+];
+
+const SAMPLE_PROMPTS = [
+  {
+    topic: "statements",
+    text: "What do 'NACH debit', 'IMPS', and 'AMB non-maintenance charge' mean on my bank statement?",
+  },
+  {
+    topic: "loans",
+    text: "Explain the difference between a 10% flat interest rate and a 10% reducing balance loan.",
+  },
+  {
+    topic: "upi_safety",
+    text: "Someone sent a UPI collect request saying I must enter my UPI PIN to receive cashback. Is this safe?",
+  },
+];
+
+export default function TutorPage() {
+  const { user, token, logout } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get("tab") || "ask";
+  const initialTopic = searchParams.get("topic") || "statements";
+
+  const [activeTab, setActiveTab] = useState(
+    TABS.some((t) => t.id === initialTab) ? initialTab : "ask"
+  );
+  const [healthInfo, setHealthInfo] = useState(null);
+  const [speaking, setSpeaking] = useState(false);
+
+  // Ask / Stream state
+  const [topic, setTopic] = useState(
+    TOPICS.some((t) => t.value === initialTopic) ? initialTopic : "statements"
+  );
+  const [language, setLanguage] = useState(user?.preferred_language || "en");
+  const [prompt, setPrompt] = useState("");
+  const [useStream, setUseStream] = useState(true);
+  const [askLoading, setAskLoading] = useState(false);
+  const [askError, setAskError] = useState("");
+  const [askAnswer, setAskAnswer] = useState("");
+  const [askMeta, setAskMeta] = useState(null);
+
+  // Document Image state
+  const [docType, setDocType] = useState("statement");
+  const [visionProvider, setVisionProvider] = useState("gemini");
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState("");
+  const [imageQuestion, setImageQuestion] = useState("");
+  const [imageLoading, setImageLoading] = useState(false);
+  const [imageError, setImageError] = useState("");
+  const [imageResult, setImageResult] = useState(null);
+
+  // Voice Tutor state
+  const [voiceTopic, setVoiceTopic] = useState("upi_safety");
+  const [recording, setRecording] = useState(false);
+  const [audioBlob, setAudioBlob] = useState(null);
+  const [audioFilename, setAudioFilename] = useState("voice-question.webm");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const [voiceResult, setVoiceResult] = useState(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+
+  // Tokenize state
+  const [tokText, setTokText] = useState("");
+  const [tokLoading, setTokLoading] = useState(false);
+  const [tokError, setTokError] = useState("");
+  const [tokResult, setTokResult] = useState(null);
+
+  // Token Economics state
+  const [econScope, setEconScope] = useState("me");
+  const [econLoading, setEconLoading] = useState(false);
+  const [econError, setEconError] = useState("");
+  const [econData, setEconData] = useState(null);
+
+  const isAdmin = user?.role === "admin";
+
+  useEffect(() => {
+    fetchHealthSummary()
+      .then(setHealthInfo)
+      .catch(() => {});
+    return () => {
+      window.speechSynthesis?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreview("");
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
+
+  useEffect(() => {
+    if (!audioBlob) {
+      setAudioUrl("");
+      return;
+    }
+    const url = URL.createObjectURL(audioBlob);
+    setAudioUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [audioBlob]);
+
+  useEffect(() => {
+    if (activeTab === "economics" && token) {
+      loadEconomics(econScope);
+    }
+  }, [activeTab, econScope, token]);
+
+  function selectTab(id) {
+    setActiveTab(id);
+    setSearchParams({ tab: id });
+  }
+
+  function toggleSpeak(text) {
+    if (!window.speechSynthesis || !text) return;
+    if (speaking) {
+      window.speechSynthesis.cancel();
+      setSpeaking(false);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = language === "hi" ? "hi-IN" : "en-IN";
+    utter.onend = () => setSpeaking(false);
+    utter.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    window.speechSynthesis.speak(utter);
+  }
+
+  async function handleAskSubmit(e) {
+    e.preventDefault();
+    if (!prompt.trim()) {
+      setAskError("Please enter a banking question first.");
+      return;
+    }
+    setAskError("");
+    setAskAnswer("");
+    setAskMeta(null);
+    setAskLoading(true);
+    try {
+      if (useStream) {
+        let accumulated = "";
+        await streamBankingTutor(
+          token,
+          { prompt, topic, language },
+          {
+            onChunk: (chunk) => {
+              accumulated += chunk;
+              setAskAnswer(accumulated);
+            },
+            onDone: (doneEvt) => {
+              setAskMeta({
+                model: doneEvt.model,
+                usage: doneEvt.usage,
+                cost: doneEvt.estimated_cost_usd,
+                streamed: true,
+              });
+            },
+          }
+        );
+      } else {
+        const res = await askBankingTutor(token, { prompt, topic, language });
+        setAskAnswer(res.answer);
+        setAskMeta({
+          model: res.model,
+          usage: res.usage,
+          cost: res.estimated_cost_usd,
+          streamed: false,
+        });
+      }
+    } catch (err) {
+      setAskError(err.message || "Could not generate an explanation.");
+    } finally {
+      setAskLoading(false);
+    }
+  }
+
+  async function handleImageSubmit(e) {
+    e.preventDefault();
+    if (!imageFile) {
+      setImageError("Please choose a statement, loan, or UPI image first.");
+      return;
+    }
+    setImageError("");
+    setImageResult(null);
+    setImageLoading(true);
+    try {
+      const res = await analyzeDocumentImage(token, {
+        file: imageFile,
+        documentType: docType,
+        question: imageQuestion,
+        language,
+        provider: visionProvider,
+      });
+      setImageResult(res);
+    } catch (err) {
+      setImageError(err.message || "Failed to analyze document image.");
+    } finally {
+      setImageLoading(false);
+    }
+  }
+
+  async function startRecording() {
+    setVoiceError("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceError("Microphone recording is not supported in this browser. Upload an audio file instead.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (evt) => {
+        if (evt.data.size > 0) audioChunksRef.current.push(evt.data);
+      };
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        setAudioBlob(blob);
+        setAudioFilename("recorded-question.webm");
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setVoiceError("Microphone permission denied. Please allow mic access or upload an audio file.");
+    }
+  }
+
+  function stopRecording() {
+    if (mediaRecorderRef.current && recording) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+    }
+  }
+
+  async function handleVoiceSubmit(e) {
+    e.preventDefault();
+    if (!audioBlob) {
+      setVoiceError("Please record your voice question or upload an audio file first.");
+      return;
+    }
+    setVoiceError("");
+    setVoiceResult(null);
+    setVoiceLoading(true);
+    try {
+      const res = await askVoiceTutor(token, {
+        audioBlob,
+        filename: audioFilename,
+        topic: voiceTopic,
+        language,
+      });
+      setVoiceResult(res);
+    } catch (err) {
+      setVoiceError(err.message || "Failed to process voice question.");
+    } finally {
+      setVoiceLoading(false);
+    }
+  }
+
+  async function handleTokenizeSubmit(e) {
+    e.preventDefault();
+    if (!tokText.trim()) {
+      setTokError("Please paste banking text to count tokens.");
+      return;
+    }
+    setTokError("");
+    setTokLoading(true);
+    try {
+      const res = await tokenizeText(token, tokText);
+      setTokResult(res);
+    } catch (err) {
+      setTokError(err.message || "Token count failed.");
+    } finally {
+      setTokLoading(false);
+    }
+  }
+
+  async function loadEconomics(targetScope) {
+    setEconLoading(true);
+    setEconError("");
+    try {
+      const data = await fetchTokenEconomics(token, targetScope);
+      setEconData(data);
+    } catch (err) {
+      setEconError(err.message || "Failed to fetch token economics.");
+    } finally {
+      setEconLoading(false);
+    }
+  }
+
+  const geminiMissing = healthInfo?.ai?.gemini?.configured === false;
+
+  return (
+    <div className="dashboard-shell">
+      <header className="topbar">
+        <div className="topbar-brand">
+          <div className="brand-mark small" aria-hidden="true">
+            <Landmark size={18} />
+          </div>
+          <div>
+            <strong>Money-Smart Banking Tutor</strong>
+            <span>Statements, Loans &amp; UPI Safety • Voice &amp; Document Images</span>
+          </div>
+        </div>
+
+        <div className="topbar-actions">
+          <span className={`role-pill ${isAdmin ? "role-admin" : "role-user"}`}>
+            {isAdmin ? <Shield size={13} /> : <UserCheck size={13} />}
+            <span>Role: {isAdmin ? "Admin" : "User"}</span>
+          </span>
+          <Link to="/dashboard" className="secondary-btn link-reset">
+            <ArrowLeft size={15} />
+            <span>Profile</span>
+          </Link>
+          {isAdmin && (
+            <Link to="/admin" className="admin-nav-btn">
+              <Shield size={15} />
+              <span>Admin</span>
+            </Link>
+          )}
+          <button type="button" className="secondary-btn" onClick={logout}>
+            <LogOut size={16} />
+            <span>Sign out</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="dashboard-content">
+        {geminiMissing && (
+          <div className="alert alert-info" role="status">
+            <AlertCircle size={18} />
+            <span>
+              <strong>Gemini API key needed for live Gemini calls:</strong>{" "}
+              <code>gemini_apikey</code> in <code>backend/.env</code> is still a placeholder. Add
+              your key to use Ask, Stream, Voice, and Gemini Vision—meanwhile{" "}
+              <strong>Local Ollama Vision</strong>, <strong>Token Counter</strong>, and{" "}
+              <strong>Token Economics</strong> work immediately.
+            </span>
+          </div>
+        )}
+
+        <nav className="tutor-tabs" role="tablist" aria-label="Banking Tutor Tools">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
+                className={`tutor-tab ${activeTab === tab.id ? "active" : ""}`}
+                onClick={() => selectTab(tab.id)}
+              >
+                <Icon size={16} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* TAB 1: ASK / STREAM TUTOR */}
+        {activeTab === "ask" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>Ask Money-Smart Banking Tutor</h2>
+                <p>
+                  Clear explanations for bank statement charges, loan EMIs, and UPI safety
+                  (backed by <code>/api/gemini/ai</code> &amp; <code>/api/gemini/stream/ai</code>).
+                </p>
+              </div>
+              <div className="lang-select-inline">
+                <label htmlFor="ask-language">Language</label>
+                <select
+                  id="ask-language"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                >
+                  {LANGUAGES.map((l) => (
+                    <option key={l.value} value={l.value}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="pill-row">
+              {TOPICS.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  className={`topic-pill ${topic === t.value ? "active" : ""}`}
+                  onClick={() => setTopic(t.value)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="starter-row">
+              {SAMPLE_PROMPTS.map((sample) => (
+                <button
+                  key={sample.topic}
+                  type="button"
+                  className="starter-chip"
+                  onClick={() => {
+                    setTopic(sample.topic);
+                    setPrompt(sample.text);
+                  }}
+                >
+                  {sample.text}
+                </button>
+              ))}
+            </div>
+
+            {askError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{askError}</span>
+              </div>
+            )}
+
+            <form className="tutor-form" onSubmit={handleAskSubmit}>
+              <textarea
+                rows={4}
+                placeholder="Ask about a debit entry, loan processing fee, or suspicious UPI request..."
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                disabled={askLoading}
+              />
+              <div className="tutor-form-actions">
+                <label className="stream-toggle">
+                  <input
+                    type="checkbox"
+                    checked={useStream}
+                    onChange={(e) => setUseStream(e.target.checked)}
+                  />
+                  <span>Stream response live (SSE)</span>
+                </label>
+
+                <button type="submit" className="primary-btn compact-btn" disabled={askLoading}>
+                  <Send size={15} />
+                  <span>{askLoading ? "Explaining..." : "Explain Clearly"}</span>
+                </button>
+              </div>
+            </form>
+
+            {askAnswer && (
+              <div className="answer-box">
+                <div className="answer-toolbar">
+                  <strong>Tutor Explanation</strong>
+                  <button
+                    type="button"
+                    className="outline-btn"
+                    onClick={() => toggleSpeak(askAnswer)}
+                  >
+                    {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    <span>{speaking ? "Stop Voice" : "Listen Aloud"}</span>
+                  </button>
+                </div>
+                <div className="answer-text">{askAnswer}</div>
+                {askMeta && (
+                  <div className="usage-footer mono">
+                    Model: {askMeta.model} • {askMeta.streamed ? "Streamed" : "Standard"} •{" "}
+                    {askMeta.usage?.total_tokens ?? 0} tokens • $
+                    {Number(askMeta.cost ?? 0).toFixed(6)}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 2: DOCUMENT IMAGE ANALYZER */}
+        {activeTab === "image" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>Document Image Explainer</h2>
+                <p>
+                  Upload a bank statement photo, loan sheet, or UPI payment screenshot (
+                  <code>/api/gemini/image</code>).
+                </p>
+              </div>
+              <div className="lang-select-inline">
+                <label htmlFor="img-provider">Vision Model</label>
+                <select
+                  id="img-provider"
+                  value={visionProvider}
+                  onChange={(e) => setVisionProvider(e.target.value)}
+                >
+                  <option value="gemini">
+                    Gemini ({healthInfo?.ai?.gemini?.model ?? "gemini-3.5-flash-lite"})
+                  </option>
+                  <option value="ollama">
+                    Ollama Local ({healthInfo?.ai?.ollama?.model ?? "qwen3-vl:2b-instruct"})
+                  </option>
+                </select>
+              </div>
+            </div>
+
+            <div className="pill-row">
+              {DOC_TYPES.map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  className={`topic-pill ${docType === d.value ? "active" : ""}`}
+                  onClick={() => setDocType(d.value)}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+
+            {imageError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{imageError}</span>
+              </div>
+            )}
+
+            <form className="tutor-form" onSubmit={handleImageSubmit}>
+              <label className="upload-dropzone">
+                <Upload size={22} />
+                <span>
+                  {imageFile
+                    ? `Selected: ${imageFile.name} (${Math.round(imageFile.size / 1024)} KB)`
+                    : "Click to choose a PNG, JPG, or WEBP document image (max 10 MB)"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+
+              {imagePreview && (
+                <div className="preview-frame">
+                  <img src={imagePreview} alt="Uploaded banking document preview" />
+                </div>
+              )}
+
+              <input
+                type="text"
+                className="plain-input"
+                placeholder="Optional: specific question (e.g. Are there any hidden fees or UPI scam signs?)"
+                value={imageQuestion}
+                onChange={(e) => setImageQuestion(e.target.value)}
+                disabled={imageLoading}
+              />
+
+              <div className="tutor-form-actions right">
+                <button type="submit" className="primary-btn compact-btn" disabled={imageLoading}>
+                  <FileImage size={15} />
+                  <span>{imageLoading ? "Analyzing Image..." : "Analyze Document Image"}</span>
+                </button>
+              </div>
+            </form>
+
+            {imageResult && (
+              <div className="answer-box">
+                <div className="answer-toolbar">
+                  <strong>
+                    Document Breakdown ({imageResult.provider} • {imageResult.model})
+                  </strong>
+                  <button
+                    type="button"
+                    className="outline-btn"
+                    onClick={() => toggleSpeak(imageResult.analysis)}
+                  >
+                    {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    <span>{speaking ? "Stop Voice" : "Listen Aloud"}</span>
+                  </button>
+                </div>
+                <div className="answer-text">{imageResult.analysis}</div>
+                <div className="usage-footer mono">
+                  File: {imageResult.filename} • {imageResult.usage.total_tokens} tokens • $
+                  {Number(imageResult.estimated_cost_usd).toFixed(6)}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: VOICE TUTOR */}
+        {activeTab === "voice" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>Voice Banking Tutor</h2>
+                <p>
+                  Record a spoken question or upload an audio clip to transcribe and get a plain
+                  explanation (<code>/api/gemini/voice</code>).
+                </p>
+              </div>
+            </div>
+
+            <div className="pill-row">
+              {TOPICS.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  className={`topic-pill ${voiceTopic === t.value ? "active" : ""}`}
+                  onClick={() => setVoiceTopic(t.value)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {voiceError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{voiceError}</span>
+              </div>
+            )}
+
+            <form className="tutor-form" onSubmit={handleVoiceSubmit}>
+              <div className="voice-controls">
+                {!recording ? (
+                  <button type="button" className="outline-btn" onClick={startRecording}>
+                    <Mic size={16} />
+                    <span>Record Voice Question</span>
+                  </button>
+                ) : (
+                  <button type="button" className="danger-btn" onClick={stopRecording}>
+                    <Square size={15} />
+                    <span>Stop Recording</span>
+                  </button>
+                )}
+
+                <label className="outline-btn file-btn">
+                  <Upload size={15} />
+                  <span>Upload Audio File</span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setAudioBlob(f);
+                        setAudioFilename(f.name);
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+
+              {audioUrl && (
+                <div className="audio-preview">
+                  <span className="mono">{audioFilename}</span>
+                  <audio controls src={audioUrl} />
+                </div>
+              )}
+
+              <div className="tutor-form-actions right">
+                <button type="submit" className="primary-btn compact-btn" disabled={voiceLoading}>
+                  <Mic size={15} />
+                  <span>{voiceLoading ? "Processing Voice..." : "Transcribe & Explain"}</span>
+                </button>
+              </div>
+            </form>
+
+            {voiceResult && (
+              <div className="answer-box">
+                <div className="answer-toolbar">
+                  <strong>Voice Response</strong>
+                  <button
+                    type="button"
+                    className="outline-btn"
+                    onClick={() => toggleSpeak(voiceResult.explanation)}
+                  >
+                    {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    <span>{speaking ? "Stop Voice" : "Play Spoken Explanation"}</span>
+                  </button>
+                </div>
+                <p className="voice-transcript">
+                  <strong>Transcript:</strong> {voiceResult.transcript}
+                </p>
+                <div className="answer-text">{voiceResult.explanation}</div>
+                {voiceResult.key_takeaways?.length > 0 && (
+                  <ul className="takeaway-list">
+                    {voiceResult.key_takeaways.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                )}
+                <div className="safety-callout">
+                  <strong>Safety Reminder:</strong> {voiceResult.safety_tip}
+                </div>
+                <div className="usage-footer mono">
+                  Model: {voiceResult.model} • {voiceResult.usage.total_tokens} tokens • $
+                  {Number(voiceResult.estimated_cost_usd).toFixed(6)}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 4: TOKENIZER */}
+        {activeTab === "tokenize" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>Token Counter &amp; Context Window</h2>
+                <p>
+                  Estimate tokens and input cost for bank statement excerpts or loan text (
+                  <code>/api/gemini/tokenize</code>).
+                </p>
+              </div>
+            </div>
+
+            {tokError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{tokError}</span>
+              </div>
+            )}
+
+            <form className="tutor-form" onSubmit={handleTokenizeSubmit}>
+              <textarea
+                rows={5}
+                placeholder="Paste loan terms, statement rows, or your prompt to measure tokens..."
+                value={tokText}
+                onChange={(e) => setTokText(e.target.value)}
+                disabled={tokLoading}
+              />
+              <div className="tutor-form-actions right">
+                <button type="submit" className="primary-btn compact-btn" disabled={tokLoading}>
+                  <Calculator size={15} />
+                  <span>{tokLoading ? "Counting..." : "Count Tokens"}</span>
+                </button>
+              </div>
+            </form>
+
+            {tokResult && (
+              <div className="kpi-grid">
+                <div className="kpi-card">
+                  <span className="kpi-label">Token Count ({tokResult.source})</span>
+                  <strong className="kpi-value">{tokResult.token_count.toLocaleString()}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">
+                    Context Window ({tokResult.context_window.toLocaleString()})
+                  </span>
+                  <strong className="kpi-value">{tokResult.context_utilization_percent}%</strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Estimated Input Cost</span>
+                  <strong className="kpi-value">
+                    ${Number(tokResult.estimated_input_cost_usd).toFixed(6)}
+                  </strong>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 5: TOKEN ECONOMICS */}
+        {activeTab === "economics" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>Token Economics &amp; Usage Ledger</h2>
+                <p>
+                  Cumulative Gemini &amp; Ollama usage tracked in MongoDB Atlas (
+                  <code>/api/gemini/tokenEconomics</code>).
+                </p>
+              </div>
+              {isAdmin && (
+                <div className="pill-row">
+                  <button
+                    type="button"
+                    className={`topic-pill ${econScope === "me" ? "active" : ""}`}
+                    onClick={() => setEconScope("me")}
+                  >
+                    My Usage
+                  </button>
+                  <button
+                    type="button"
+                    className={`topic-pill ${econScope === "all" ? "active" : ""}`}
+                    onClick={() => setEconScope("all")}
+                  >
+                    All Learners (Admin)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {econError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{econError}</span>
+              </div>
+            )}
+
+            {econLoading && <p className="muted-copy">Loading token economics...</p>}
+
+            {econData && (
+              <>
+                <div className="kpi-grid">
+                  <div className="kpi-card">
+                    <span className="kpi-label">Total AI Requests</span>
+                    <strong className="kpi-value">{econData.total_requests}</strong>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Total Tokens Used</span>
+                    <strong className="kpi-value">{econData.total_tokens.toLocaleString()}</strong>
+                  </div>
+                  <div className="kpi-card">
+                    <span className="kpi-label">Total Estimated Cost</span>
+                    <strong className="kpi-value">
+                      ${Number(econData.total_estimated_cost_usd).toFixed(6)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="stack-strip">
+                  <span className="stack-chip mono">Model: {econData.model}</span>
+                  <span className="stack-chip mono">Vision: {econData.ollama_model}</span>
+                  <span className="stack-chip mono">
+                    Rates: ${econData.input_price_per_million} in / $
+                    {econData.output_price_per_million} out per 1M
+                  </span>
+                </div>
+
+                {econData.recent_usage.length > 0 ? (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Feature</th>
+                          <th>Provider / Model</th>
+                          <th>Input</th>
+                          <th>Output</th>
+                          <th>Cost (USD)</th>
+                          <th>Time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {econData.recent_usage.map((item) => (
+                          <tr key={item.id}>
+                            <td>
+                              <span className="event-pill">{item.feature}</span>
+                            </td>
+                            <td className="mono">
+                              {item.provider} / {item.model}
+                            </td>
+                            <td className="mono">{item.input_tokens}</td>
+                            <td className="mono">{item.output_tokens}</td>
+                            <td className="mono">${Number(item.estimated_cost_usd).toFixed(6)}</td>
+                            <td>{new Date(item.timestamp).toLocaleString()}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="muted-copy">
+                    No AI requests logged yet. Try Ask Tutor, Document Image, or Voice Tutor above.
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

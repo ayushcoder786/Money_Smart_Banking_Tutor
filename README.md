@@ -3,46 +3,24 @@
 **Project Title:** Money-Smart Banking Tutor Explaining Statements, Loans and UPI Safety Through Voice and Document Images  
 **Domain:** Financial Literacy  
 
-## Current Scope (Phase 1 — Authentication Only)
+## Features Implemented
 
-This workspace implements **Login and Sign Up with JWT Authentication** backed by **MongoDB Atlas**.  
-Core Banking Tutor features (Statement Explainer, Loan Decoder, UPI Safety Coach, Voice & Document Image pipelines) are intentionally deferred to subsequent phases.
-
-## Project Structure
-
-```text
-├── backend/
-│   ├── controller/       # FastAPI route controllers (auth_controller.py)
-│   ├── core/             # App configuration & JWT/bcrypt utilities
-│   ├── database/         # MongoDB Atlas persistence (mongodb.py)
-│   ├── models/           # Pydantic request/response models
-│   ├── service/          # Authentication business logic
-│   ├── tests/            # Pytest suite for auth endpoints
-│   ├── venv/             # Python virtual environment
-│   ├── .env
-│   ├── .env.example
-│   ├── .gitignore
-│   ├── main.py           # FastAPI app entrypoint
-│   ├── requirements.txt
-│   └── run.py            # Uvicorn launcher
-├── frontend/             # React + Vite JWT login & signup application
-└── README.md
-```
-
-## MongoDB Atlas Collections (`banking_tutor` database)
-
-Stored in a dedicated `banking_tutor` database inside `Cluster1` (separate from `tutorai`):
-- `users` — account creation profile (`full_name`, unique `email`, `password_hash`, `preferred_language`, `created_at`, `last_login_at`, `login_count`)
-- `login_history` — signup and login activity records (`user_id`, `email`, `event_type`, `ip_address`, `user_agent`, `timestamp`)
-- `revoked_tokens` — logged-out JWT IDs (`jti`) with TTL expiration cleanup
-
-## API Endpoints
-
-- `POST /api/auth/signup` — register account in MongoDB Atlas & issue Bearer JWT
-- `POST /api/auth/login` — verify credentials, update login activity & issue Bearer JWT
-- `GET /api/auth/me` — protected profile lookup using `Authorization: Bearer <token>`
-- `POST /api/auth/logout` — revoke active JWT (`jti` blocklist)
-- `GET /api/health` — service & MongoDB connectivity health check
+1. **JWT Authentication & Role-Based Access Control (`user` & `admin`)**
+   - `POST /api/auth/signup` — register learner (`user`) or invite-guarded `admin` account & issue Bearer JWT
+   - `POST /api/auth/login` — verify bcrypt password & issue role-bearing JWT
+   - `GET /api/auth/me` — protected profile verification
+   - `POST /api/auth/logout` — revoke active JWT (`jti` TTL blocklist in MongoDB Atlas)
+   - `GET /api/user/workspace` — User/Admin workspace permissions
+   - `GET /api/admin/overview`, `PATCH /api/admin/users/{id}/role`, `GET /api/system/ai-status` — Admin-only RBAC management & audit logs
+2. **Gemini AI & Vision Banking Tutor (`backend/controller/gemini_controller.py`)**
+   - `POST /api/gemini/ai` — explain **Bank Statements**, **Loans/EMIs**, and **UPI Safety** in English, Hindi, or Hinglish
+   - `POST /api/gemini/stream/ai` — live SSE streaming Banking Tutor responses
+   - `POST /api/gemini/image` — analyze uploaded statement, loan, or UPI screenshot images via **Gemini Vision** or **Local Ollama (`qwen3-vl:2b-instruct`)**
+   - `POST /api/gemini/voice` — transcribe and answer recorded/uploaded spoken banking questions
+   - `POST /api/gemini/tokenize` — count tokens & check context-window fit (`1,000,000` ctx)
+   - `GET /api/gemini/tokenEconomics` — track token usage & estimated USD costs in MongoDB Atlas (`token_usage`)
+3. **React Frontend (`frontend/`)**
+   - `/login`, `/signup` (role selector + Admin invite code), `/dashboard`, `/tutor` (**Ask Tutor**, **Document Image**, **Voice Tutor** with browser `MediaRecorder` + SpeechSynthesis read-aloud, **Token Counter**, **Token Economics**), and `/admin`
 
 ## Running Locally
 
@@ -51,9 +29,9 @@ Stored in a dedicated `banking_tutor` database inside `Cluster1` (separate from 
 cd backend
 .\venv\Scripts\python.exe run.py
 ```
-API docs: `http://127.0.0.1:8000/docs`
+Swagger docs: `http://127.0.0.1:8000/docs`
 
-Run backend tests:
+Run all tests:
 ```powershell
 cd backend
 .\venv\Scripts\python.exe -m pytest -v
@@ -64,4 +42,4 @@ cd backend
 cd frontend
 npm.cmd run dev
 ```
-Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
+Open `http://localhost:5173`.

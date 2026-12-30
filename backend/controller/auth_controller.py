@@ -1,7 +1,8 @@
-"""JWT authentication HTTP endpoints: signup, login, profile, and logout."""
+"""JWT authentication endpoints and RBAC route dependencies."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -19,6 +20,7 @@ from service.auth_service import (
     AuthenticatedSession,
     AuthenticationError,
     ConflictError,
+    ForbiddenError,
     authenticate_user,
     register_user,
     revoke_session,
@@ -37,7 +39,7 @@ def _unauthorized(detail: str) -> HTTPException:
     )
 
 
-def _db_unavailable(exc: PyMongoError) -> HTTPException:
+def _db_unavailable(_: PyMongoError) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="MongoDB Atlas connection is temporarily unavailable. Check your URI and Network Access settings.",
@@ -62,21 +64,43 @@ def get_current_session(
 def get_current_user(
     session: AuthenticatedSession = Depends(get_current_session),
 ) -> dict[str, Any]:
-    """Dependency returning the authenticated learner profile."""
+    """Dependency returning the authenticated user or admin profile."""
     return session.user
+
+
+def require_roles(*allowed_roles: str) -> Callable[..., dict[str, Any]]:
+    """FastAPI dependency enforcing role-based access control on protected routes."""
+
+    def _role_guard(
+        current_user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        user_role = str(current_user.get("role", "user")).lower()
+        if user_role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Required role: {', '.join(allowed_roles)}.",
+            )
+        return current_user
+
+    return _role_guard
 
 
 @router.post(
     "/signup",
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register a new learner account and issue a JWT access token",
+    summary="Register a new user account (or admin with invite code) and issue a JWT",
 )
 def signup(payload: SignupRequest, request: Request) -> AuthResponse:
     ip_address = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent")
     try:
         return register_user(payload, ip_address=ip_address, user_agent=user_agent)
+    except ForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
     except ConflictError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -89,7 +113,7 @@ def signup(payload: SignupRequest, request: Request) -> AuthResponse:
 @router.post(
     "/login",
     response_model=AuthResponse,
-    summary="Verify credentials and issue a JWT access token",
+    summary="Verify credentials and issue a role-bearing JWT access token",
 )
 def login(payload: LoginRequest, request: Request) -> AuthResponse:
     ip_address = request.client.host if request.client else None
@@ -105,7 +129,7 @@ def login(payload: LoginRequest, request: Request) -> AuthResponse:
 @router.get(
     "/me",
     response_model=UserResponse,
-    summary="Return the authenticated learner profile",
+    summary="Return the authenticated profile including role",
 )
 def read_current_user(current_user: dict[str, Any] = Depends(get_current_user)) -> UserResponse:
     return UserResponse(**current_user)

@@ -1,17 +1,22 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   CheckCircle2,
+  Cpu,
+  Database,
   FileText,
   KeyRound,
   Landmark,
   LogOut,
+  MessageSquareText,
   Mic,
   RefreshCw,
   ScanText,
+  Shield,
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
-import { decodeJwtPayload } from "../api/authApi";
+import { decodeJwtPayload, fetchAiStatus, fetchUserWorkspace } from "../api/authApi";
 import { useAuth } from "../context/AuthContext";
 
 const LANGUAGE_LABELS = {
@@ -20,30 +25,34 @@ const LANGUAGE_LABELS = {
   hinglish: "Hinglish",
 };
 
-const UPCOMING_MODULES = [
+const TUTOR_MODULES = [
   {
     icon: FileText,
     title: "Statement Explainer",
+    to: "/tutor?tab=ask&topic=statements",
     description:
-      "Upload bank statement pages or screenshots to break down debits, minimum balance fees, and recurring charges.",
+      "Break down bank statement debits, minimum balance fees, NACH auto-debits, and charges.",
   },
   {
     icon: Landmark,
     title: "Loan & EMI Decoder",
+    to: "/tutor?tab=ask&topic=loans",
     description:
-      "Inspect loan offer documents to understand reducing vs flat rates, total interest payable, and hidden fees.",
+      "Understand reducing vs flat rates, total interest payable, processing fees, and EMI math.",
   },
   {
     icon: ShieldCheck,
     title: "UPI Safety Coach",
+    to: "/tutor?tab=ask&topic=upi_safety",
     description:
-      "Review payment screenshots and collect requests to spot phishing, fake QR tricks, and PIN-scam patterns.",
+      "Analyze suspicious collect requests, fake QR traps, and PIN-scam patterns safely.",
   },
   {
     icon: Mic,
-    title: "Voice & Image Tutor",
+    title: "Voice & Document Scanner",
+    to: "/tutor?tab=image",
     description:
-      "Ask questions by voice and hear clear, calm audio explanations in your preferred language.",
+      "Upload statement/loan/UPI images or speak questions aloud in English, Hindi, or Hinglish.",
   },
 ];
 
@@ -62,8 +71,35 @@ export default function DashboardPage() {
   const [verifying, setVerifying] = useState(false);
   const [verifyMessage, setVerifyMessage] = useState("");
   const [verifyError, setVerifyError] = useState("");
+  const [stackStatus, setStackStatus] = useState(null);
+  const [workspaceAccess, setWorkspaceAccess] = useState(null);
 
+  const isAdmin = user?.role === "admin";
   const claims = useMemo(() => decodeJwtPayload(token), [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    fetchUserWorkspace(token)
+      .then((data) => {
+        if (!cancelled) setWorkspaceAccess(data);
+      })
+      .catch(() => {});
+
+    if (isAdmin) {
+      fetchAiStatus(token)
+        .then((data) => {
+          if (!cancelled) setStackStatus(data);
+        })
+        .catch(() => {});
+    } else {
+      setStackStatus(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [token, isAdmin]);
 
   async function handleVerifyToken() {
     setVerifying(true);
@@ -95,6 +131,20 @@ export default function DashboardPage() {
         </div>
 
         <div className="topbar-actions">
+          <span className={`role-pill ${isAdmin ? "role-admin" : "role-user"}`}>
+            {isAdmin ? <Shield size={13} /> : <UserCheck size={13} />}
+            <span>Role: {isAdmin ? "Admin" : "User"}</span>
+          </span>
+          <Link to="/tutor" className="admin-nav-btn">
+            <MessageSquareText size={15} />
+            <span>Banking Tutor</span>
+          </Link>
+          {isAdmin && (
+            <Link to="/admin" className="admin-nav-btn">
+              <Shield size={15} />
+              <span>Admin Console</span>
+            </Link>
+          )}
           <span className="lang-pill">
             Language: {LANGUAGE_LABELS[user?.preferred_language] ?? user?.preferred_language}
           </span>
@@ -107,17 +157,23 @@ export default function DashboardPage() {
 
       <main className="dashboard-content">
         <section className="welcome-banner">
-          <div>
-            <div className="status-chip">
-              <CheckCircle2 size={15} />
-              <span>Authenticated via Bearer JWT</span>
+          <div className="admin-banner-row">
+            <div>
+              <div className="status-chip">
+                <CheckCircle2 size={15} />
+                <span>Authenticated via Bearer JWT</span>
+              </div>
+              <h1>Welcome, {user?.full_name}</h1>
+              <p>
+                Your JWT session and MongoDB Atlas profile are active. Launch the Money-Smart
+                Banking Tutor studio to ask questions, analyze Statement/Loan/UPI document images,
+                or speak voice questions.
+              </p>
             </div>
-            <h1>Welcome, {user?.full_name}</h1>
-            <p>
-              Your authentication and JWT session layer are live. Only Login, Sign Up, and
-              protected session verification are enabled in this phase before building the
-              Statement, Loan, UPI Safety, Voice, and Document Image modules.
-            </p>
+            <Link to="/tutor" className="banner-refresh-btn link-reset">
+              <MessageSquareText size={15} />
+              <span>Open Banking Tutor</span>
+            </Link>
           </div>
         </section>
 
@@ -141,6 +197,14 @@ export default function DashboardPage() {
               <div>
                 <dt>Email</dt>
                 <dd>{user?.email}</dd>
+              </div>
+              <div>
+                <dt>Role</dt>
+                <dd>
+                  <span className={`role-pill ${isAdmin ? "role-admin" : "role-user"}`}>
+                    {user?.role ?? "user"}
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt>Tutor Language</dt>
@@ -176,6 +240,10 @@ export default function DashboardPage() {
                 <dd className="mono truncate" title={claims?.jti ?? ""}>
                   {claims?.jti ?? "—"}
                 </dd>
+              </div>
+              <div>
+                <dt>Role Claim (role)</dt>
+                <dd className="mono">{claims?.role ?? "—"}</dd>
               </div>
               <div>
                 <dt>Issued At (iat)</dt>
@@ -215,33 +283,80 @@ export default function DashboardPage() {
         <section className="roadmap-section">
           <div className="roadmap-header">
             <div>
-              <h2>Planned Banking Tutor Workspace</h2>
+              <h2>Money-Smart Banking Tutor Modules</h2>
               <p>
-                Scoping guard: these core domain modules are intentionally reserved for Phase 2+.
+                Jump directly into Statements, Loans, UPI Safety, Document Images, or Voice Tutor.
               </p>
             </div>
-            <span className="phase-badge">
-              <ScanText size={14} /> Ready for Phase 2 Integration
-            </span>
+            <Link to="/tutor" className="phase-badge link-reset">
+              <ScanText size={14} /> Launch Studio
+            </Link>
           </div>
 
           <div className="module-grid">
-            {UPCOMING_MODULES.map((mod) => {
+            {TUTOR_MODULES.map((mod) => {
               const Icon = mod.icon;
               return (
-                <div className="module-card" key={mod.title}>
+                <Link className="module-card module-link-card" key={mod.title} to={mod.to}>
                   <div className="module-top">
                     <div className="module-icon" aria-hidden="true">
                       <Icon size={18} />
                     </div>
-                    <span className="planned-pill">Phase 2+</span>
+                    <span className="planned-pill">Open</span>
                   </div>
                   <h3>{mod.title}</h3>
                   <p>{mod.description}</p>
-                </div>
+                </Link>
               );
             })}
           </div>
+
+          {workspaceAccess && (
+            <div className="stack-strip" aria-label="Role permissions">
+              <div className="stack-chip">
+                <ShieldCheck size={14} />
+                <span>
+                  Active Permissions:{" "}
+                  <strong className="mono">{workspaceAccess.permissions.join(", ")}</strong>
+                </span>
+              </div>
+            </div>
+          )}
+
+          {stackStatus && (
+            <div className="stack-strip" aria-label="Configured backend and AI stack">
+              <div className="stack-chip">
+                <Database size={14} />
+                <span>
+                  Atlas DB: <strong>{stackStatus.database?.db_name}</strong>
+                </span>
+              </div>
+              <div className="stack-chip">
+                <Cpu size={14} />
+                <span>
+                  Gemini: <strong>{stackStatus.gemini?.model}</strong> (
+                  {stackStatus.gemini?.configured ? "Key configured" : "API key placeholder"})
+                </span>
+              </div>
+              <div className="stack-chip">
+                <ScanText size={14} />
+                <span>
+                  Ollama Vision: <strong>{stackStatus.ollama?.model}</strong> (
+                  {stackStatus.ollama?.reachable
+                    ? stackStatus.ollama?.model_available
+                      ? "Ready"
+                      : "Online, model missing"
+                    : "Offline"}
+                  )
+                </span>
+              </div>
+              <div className="stack-chip mono">
+                {Number(stackStatus.gemini?.context_window ?? 0).toLocaleString()} ctx • $
+                {stackStatus.gemini?.input_price_per_million}/$
+                {stackStatus.gemini?.output_price_per_million} per 1M
+              </div>
+            </div>
+          )}
         </section>
       </main>
     </div>

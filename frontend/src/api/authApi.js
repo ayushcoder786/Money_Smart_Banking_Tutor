@@ -84,7 +84,14 @@ async function request(path, { method = "GET", body, token } = {}) {
   return data;
 }
 
-export function signupUser({ fullName, email, password, preferredLanguage }) {
+export function signupUser({
+  fullName,
+  email,
+  password,
+  preferredLanguage,
+  role = "user",
+  adminInviteCode = "",
+}) {
   return request("/api/auth/signup", {
     method: "POST",
     body: {
@@ -92,6 +99,8 @@ export function signupUser({ fullName, email, password, preferredLanguage }) {
       email,
       password,
       preferred_language: preferredLanguage,
+      role,
+      admin_invite_code: role === "admin" ? adminInviteCode : undefined,
     },
   });
 }
@@ -114,6 +123,35 @@ export function logoutUser(token) {
   return request("/api/auth/logout", {
     method: "POST",
     token,
+  });
+}
+
+export function fetchAiStatus(token) {
+  return request("/api/system/ai-status", {
+    method: "GET",
+    token,
+  });
+}
+
+export function fetchUserWorkspace(token) {
+  return request("/api/user/workspace", {
+    method: "GET",
+    token,
+  });
+}
+
+export function fetchAdminOverview(token) {
+  return request("/api/admin/overview", {
+    method: "GET",
+    token,
+  });
+}
+
+export function updateUserRole(token, userId, role) {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
+    method: "PATCH",
+    token,
+    body: { role },
   });
 }
 

@@ -41,6 +41,7 @@ def create_access_token(
     user_id: str,
     email: str,
     full_name: str,
+    role: str = "user",
     expires_delta_minutes: int | None = None,
 ) -> tuple[str, int]:
     """Create a signed JWT access token and return `(token, expires_in_seconds)`."""
@@ -58,6 +59,7 @@ def create_access_token(
         "sub": str(user_id),
         "email": email,
         "name": full_name,
+        "role": role,
         "type": "access",
         "jti": str(uuid.uuid4()),
         "iat": int(now.timestamp()),
@@ -79,7 +81,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
-            options={"require": ["sub", "exp", "iat", "jti", "type"]},
+            options={"require": ["sub", "exp", "iat", "jti", "type", "role"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise TokenError("Your session has expired. Please sign in again.") from exc

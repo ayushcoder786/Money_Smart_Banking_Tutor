@@ -38,12 +38,12 @@ def get_client() -> MongoClient[dict[str, Any]]:
     global _client
     if _client is None:
         settings = get_settings()
-        if not settings.mongodb_uri:
+        if not settings.mongodb_url:
             raise RuntimeError(
-                "MONGODB_URI is not configured. Set it in backend/.env before starting the server."
+                "mongodb_url is not configured. Set it in backend/.env before starting the server."
             )
         _client = MongoClient(
-            settings.mongodb_uri,
+            settings.mongodb_url,
             tlsCAFile=certifi.where(),
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=10000,
@@ -57,7 +57,7 @@ def get_database() -> Database[dict[str, Any]] | Any:
     if _db_override is not None:
         return _db_override
     settings = get_settings()
-    return get_client()[settings.mongodb_db_name]
+    return get_client()[settings.mongodb_dbname]
 
 
 def close_db() -> None:
@@ -76,6 +76,7 @@ def init_db() -> None:
 
     users = db["users"]
     users.create_index([("email", ASCENDING)], unique=True, name="uniq_users_email")
+    users.create_index([("role", ASCENDING)], name="idx_users_role")
 
     login_history = db["login_history"]
     login_history.create_index(
@@ -89,6 +90,12 @@ def init_db() -> None:
         [("expires_at_dt", ASCENDING)],
         expireAfterSeconds=0,
         name="ttl_revoked_tokens",
+    )
+
+    token_usage = db["token_usage"]
+    token_usage.create_index(
+        [("user_id", ASCENDING), ("timestamp", DESCENDING)],
+        name="idx_token_usage_user_time",
     )
 
 
@@ -106,6 +113,7 @@ def serialize_user(doc: dict[str, Any]) -> dict[str, Any]:
         "id": str(doc["_id"]),
         "full_name": doc["full_name"],
         "email": doc["email"],
+        "role": doc.get("role", "user"),
         "preferred_language": doc["preferred_language"],
         "created_at": doc["created_at"],
         "last_login_at": doc.get("last_login_at"),
@@ -134,6 +142,7 @@ def create_user(
     email: str,
     password_hash: str,
     preferred_language: str,
+    role: str = "user",
 ) -> dict[str, Any]:
     """Insert a new user document into `users` and return the created document."""
     now_iso = utc_now_iso()
@@ -141,6 +150,7 @@ def create_user(
         "full_name": full_name,
         "email": email,
         "password_hash": password_hash,
+        "role": role,
         "preferred_language": preferred_language,
         "created_at": now_iso,
         "last_login_at": now_iso,
@@ -167,6 +177,7 @@ def record_login_event(
     *,
     user_id: str,
     email: str,
+    role: str = "user",
     event_type: str,
     ip_address: str | None = None,
     user_agent: str | None = None,
@@ -176,12 +187,65 @@ def record_login_event(
         {
             "user_id": str(user_id),
             "email": email,
+            "role": role,
             "event_type": event_type,
             "ip_address": ip_address,
             "user_agent": user_agent,
             "timestamp": utc_now_iso(),
         }
     )
+
+
+def list_users(limit: int = 100) -> list[dict[str, Any]]:
+    """Return all registered accounts (without password hashes) newest first."""
+    cursor = (
+        get_database()["users"]
+        .find({}, {"password_hash": 0})
+        .sort("created_at", DESCENDING)
+        .limit(limit)
+    )
+    return [serialize_user(doc) for doc in cursor]
+
+
+def count_admins() -> int:
+    """Return the count of accounts holding the admin role."""
+    return int(get_database()["users"].count_documents({"role": "admin"}))
+
+
+def update_user_role(user_id: str, role: str) -> dict[str, Any] | None:
+    """Update a user's role by ObjectId string and return the updated safe profile."""
+    if not ObjectId.is_valid(user_id):
+        return None
+    updated = get_database()["users"].find_one_and_update(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"role": role}},
+        projection={"password_hash": 0},
+        return_document=True,
+    )
+    return serialize_user(updated) if updated else None
+
+
+def list_login_history(limit: int = 50) -> list[dict[str, Any]]:
+    """Return recent signup and login audit entries newest first."""
+    cursor = (
+        get_database()["login_history"]
+        .find({})
+        .sort("timestamp", DESCENDING)
+        .limit(limit)
+    )
+    return [
+        {
+            "id": str(doc["_id"]),
+            "user_id": str(doc["user_id"]),
+            "email": doc["email"],
+            "role": doc.get("role", "user"),
+            "event_type": doc["event_type"],
+            "ip_address": doc.get("ip_address"),
+            "user_agent": doc.get("user_agent"),
+            "timestamp": doc["timestamp"],
+        }
+        for doc in cursor
+    ]
 
 
 def revoke_token(*, jti: str, expires_at: int) -> None:
@@ -203,3 +267,104 @@ def is_token_revoked(jti: str) -> bool:
     """Return True if the JWT ID has been explicitly revoked."""
     doc = get_database()["revoked_tokens"].find_one({"jti": jti}, {"_id": 1})
     return doc is not None
+
+
+def record_token_usage(
+    *,
+    user_id: str,
+    email: str,
+    feature: str,
+    provider: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+    estimated_cost_usd: float,
+) -> None:
+    """Persist token and cost usage for an AI request in `token_usage`."""
+    get_database()["token_usage"].insert_one(
+        {
+            "user_id": str(user_id),
+            "email": email,
+            "feature": feature,
+            "provider": provider,
+            "model": model,
+            "input_tokens": int(input_tokens),
+            "output_tokens": int(output_tokens),
+            "total_tokens": int(total_tokens),
+            "estimated_cost_usd": float(estimated_cost_usd),
+            "timestamp": utc_now_iso(),
+        }
+    )
+
+
+def get_token_economics(user_id: str | None = None, limit: int = 25) -> dict[str, Any]:
+    """Aggregate token counts, USD costs, and recent requests from `token_usage`."""
+    filt: dict[str, Any] = {"user_id": str(user_id)} if user_id is not None else {}
+    docs = list(
+        get_database()["token_usage"]
+        .find(filt)
+        .sort("timestamp", DESCENDING)
+        .limit(500)
+    )
+
+    total_input = 0
+    total_output = 0
+    total_tokens = 0
+    total_cost = 0.0
+    by_feature: dict[str, dict[str, Any]] = {}
+
+    for doc in docs:
+        in_t = int(doc.get("input_tokens", 0))
+        out_t = int(doc.get("output_tokens", 0))
+        tot_t = int(doc.get("total_tokens", in_t + out_t))
+        cost = float(doc.get("estimated_cost_usd", 0.0))
+        feat = str(doc.get("feature", "unknown"))
+
+        total_input += in_t
+        total_output += out_t
+        total_tokens += tot_t
+        total_cost += cost
+
+        bucket = by_feature.setdefault(
+            feat,
+            {
+                "requests": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+        )
+        bucket["requests"] += 1
+        bucket["input_tokens"] += in_t
+        bucket["output_tokens"] += out_t
+        bucket["total_tokens"] += tot_t
+        bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"] + cost, 8)
+
+    recent_usage = [
+        {
+            "id": str(doc["_id"]),
+            "user_id": str(doc["user_id"]),
+            "email": doc["email"],
+            "feature": doc["feature"],
+            "provider": doc["provider"],
+            "model": doc["model"],
+            "input_tokens": int(doc.get("input_tokens", 0)),
+            "output_tokens": int(doc.get("output_tokens", 0)),
+            "total_tokens": int(doc.get("total_tokens", 0)),
+            "estimated_cost_usd": float(doc.get("estimated_cost_usd", 0.0)),
+            "timestamp": doc["timestamp"],
+        }
+        for doc in docs[:limit]
+    ]
+
+    return {
+        "total_requests": len(docs),
+        "total_input_tokens": total_input,
+        "total_output_tokens": total_output,
+        "total_tokens": total_tokens,
+        "total_estimated_cost_usd": round(total_cost, 8),
+        "by_feature": by_feature,
+        "recent_usage": recent_usage,
+    }

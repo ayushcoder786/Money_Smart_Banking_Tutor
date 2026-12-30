@@ -8,8 +8,10 @@ import {
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
   Lock,
   Mail,
+  Shield,
   User,
 } from "lucide-react";
 import AuthLayout from "../components/AuthLayout";
@@ -28,6 +30,8 @@ export default function SignupPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [preferredLanguage, setPreferredLanguage] = useState("en");
+  const [role, setRole] = useState("user");
+  const [adminInviteCode, setAdminInviteCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -67,6 +71,10 @@ export default function SignupPage() {
       setError("Passwords do not match. Please re-enter to confirm.");
       return;
     }
+    if (role === "admin" && !adminInviteCode.trim()) {
+      setError("Please enter the Admin Invite Code to register as an Admin.");
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -75,8 +83,10 @@ export default function SignupPage() {
         email: trimmedEmail,
         password,
         preferredLanguage,
+        role,
+        adminInviteCode: adminInviteCode.trim(),
       });
-      navigate("/dashboard", { replace: true });
+      navigate(role === "admin" ? "/admin" : "/dashboard", { replace: true });
     } catch (err) {
       setError(err.message || "Could not create your account. Please try again.");
     } finally {
@@ -155,6 +165,54 @@ export default function SignupPage() {
             </div>
           </div>
         </div>
+
+        <div className="field-group">
+          <label>Account role</label>
+          <div className="role-selector" role="radiogroup" aria-label="Account role">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={role === "user"}
+              className={`role-option ${role === "user" ? "selected" : ""}`}
+              onClick={() => setRole("user")}
+              disabled={submitting}
+            >
+              <User size={15} />
+              <span>User (Learner)</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={role === "admin"}
+              className={`role-option ${role === "admin" ? "selected" : ""}`}
+              onClick={() => setRole("admin")}
+              disabled={submitting}
+            >
+              <Shield size={15} />
+              <span>Admin</span>
+            </button>
+          </div>
+        </div>
+
+        {role === "admin" && (
+          <div className="field-group">
+            <label htmlFor="signup-invite-code">Admin invite code</label>
+            <div className="input-wrap">
+              <KeyRound size={17} className="input-icon" aria-hidden="true" />
+              <input
+                id="signup-invite-code"
+                name="adminInviteCode"
+                type="password"
+                autoComplete="off"
+                placeholder="Enter admin_invite_code from backend/.env"
+                value={adminInviteCode}
+                onChange={(e) => setAdminInviteCode(e.target.value)}
+                disabled={submitting}
+                required
+              />
+            </div>
+          </div>
+        )}
 
         <div className="field-group">
           <label htmlFor="signup-password">Password</label>
