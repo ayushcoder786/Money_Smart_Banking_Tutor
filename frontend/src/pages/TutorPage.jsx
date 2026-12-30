@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   Calculator,
+  Cpu,
   Database,
   FileImage,
   FileSearch,
@@ -27,6 +28,7 @@ import {
   askVoiceTutor,
   fetchHealthSummary,
   fetchTokenEconomics,
+  generateWithOllama,
   ingestRagDocuments,
   queryRagTutor,
   streamBankingTutor,
@@ -40,6 +42,7 @@ const TABS = [
   { id: "image", label: "Document Image", icon: FileImage },
   { id: "voice", label: "Voice Tutor", icon: Mic },
   { id: "rag", label: "Document RAG", icon: FileSearch },
+  { id: "ollama", label: "Local AI (Ollama)", icon: Cpu },
   { id: "tokenize", label: "Token Counter", icon: Calculator },
   { id: "economics", label: "Token Economics", icon: BarChart3 },
 ];
@@ -161,6 +164,17 @@ export default function TutorPage() {
   const [ragQueryError, setRagQueryError] = useState("");
   const [ragResult, setRagResult] = useState(null);
 
+  // Local AI (Ollama) state
+  const [ollamaPrompt, setOllamaPrompt] = useState("");
+  const [ollamaTopic, setOllamaTopic] = useState("statements");
+  const [ollamaDocType, setOllamaDocType] = useState("statement");
+  const [ollamaUseRag, setOllamaUseRag] = useState(false);
+  const [ollamaFile, setOllamaFile] = useState(null);
+  const [ollamaPreview, setOllamaPreview] = useState("");
+  const [ollamaLoading, setOllamaLoading] = useState(false);
+  const [ollamaError, setOllamaError] = useState("");
+  const [ollamaResult, setOllamaResult] = useState(null);
+
   const isAdmin = user?.role === "admin";
 
   useEffect(() => {
@@ -191,6 +205,16 @@ export default function TutorPage() {
     setAudioUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [audioBlob]);
+
+  useEffect(() => {
+    if (!ollamaFile) {
+      setOllamaPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(ollamaFile);
+    setOllamaPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [ollamaFile]);
 
   useEffect(() => {
     if (activeTab === "economics" && token) {
@@ -453,6 +477,32 @@ export default function TutorPage() {
     }
   }
 
+  async function handleOllamaSubmit(e) {
+    e.preventDefault();
+    if (!ollamaPrompt.trim() && !ollamaFile) {
+      setOllamaError("Please enter a banking question or attach a statement, loan, or UPI image.");
+      return;
+    }
+    setOllamaError("");
+    setOllamaResult(null);
+    setOllamaLoading(true);
+    try {
+      const res = await generateWithOllama(token, {
+        prompt: ollamaPrompt,
+        topic: ollamaTopic,
+        documentType: ollamaDocType,
+        language,
+        useRag: ollamaUseRag,
+        file: ollamaFile,
+      });
+      setOllamaResult(res);
+    } catch (err) {
+      setOllamaError(err.message || "Local Ollama generation failed.");
+    } finally {
+      setOllamaLoading(false);
+    }
+  }
+
   const geminiMissing = healthInfo?.ai?.gemini?.configured === false;
 
   return (
@@ -498,8 +548,8 @@ export default function TutorPage() {
               <strong>Gemini API key needed for live Gemini calls:</strong>{" "}
               <code>gemini_apikey</code> in <code>backend/.env</code> is still a placeholder. Add
               your key to use Ask, Stream, Voice, and Gemini Vision—meanwhile{" "}
-              <strong>Local Ollama Vision</strong>, <strong>Token Counter</strong>, and{" "}
-              <strong>Token Economics</strong> work immediately.
+              <strong>Local AI (Ollama)</strong>, <strong>Token Counter</strong>, and{" "}
+              <strong>Token Economics</strong> work without a cloud Gemini key.
             </span>
           </div>
         )}
@@ -1190,7 +1240,198 @@ export default function TutorPage() {
           </div>
         )}
 
-        {/* TAB 5: TOKENIZER */}
+        {/* TAB 5: LOCAL AI (OLLAMA) */}
+        {activeTab === "ollama" && (
+          <section className="info-card">
+            <div className="tutor-section-head">
+              <div>
+                <h2>
+                  Local AI Banking Tutor (
+                  <code>{healthInfo?.ai?.ollama?.model ?? "qwen3-vl:2b-instruct"}</code>)
+                </h2>
+                <p>
+                  Private, offline-capable banking explanations &amp; document image analysis running
+                  on your PC via <code>POST /ollama/generate</code> ($0.00 cloud cost).
+                </p>
+              </div>
+              <div className="lang-select-inline">
+                <label htmlFor="ollama-language">Language</label>
+                <select
+                  id="ollama-language"
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                >
+                  {LANGUAGES.map((l) => (
+                    <option key={l.value} value={l.value}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="stack-strip no-border">
+              <span className="stack-chip mono">
+                Endpoint: {healthInfo?.ai?.ollama?.baseurl ?? "http://localhost:11434"}
+              </span>
+              <span className="stack-chip mono">
+                Model: {healthInfo?.ai?.ollama?.model ?? "qwen3-vl:2b-instruct"}
+              </span>
+              <span className="stack-chip">Multimodal Text + Vision + Optional RAG</span>
+            </div>
+
+            <div className="pill-row">
+              {TOPICS.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  className={`topic-pill ${ollamaTopic === t.value ? "active" : ""}`}
+                  onClick={() => setOllamaTopic(t.value)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="starter-row">
+              {SAMPLE_PROMPTS.map((sample) => (
+                <button
+                  key={sample.topic}
+                  type="button"
+                  className="starter-chip"
+                  onClick={() => {
+                    setOllamaTopic(sample.topic);
+                    setOllamaPrompt(sample.text);
+                  }}
+                >
+                  {sample.text}
+                </button>
+              ))}
+            </div>
+
+            {ollamaError && (
+              <div className="alert alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{ollamaError}</span>
+              </div>
+            )}
+
+            <form className="tutor-form" onSubmit={handleOllamaSubmit}>
+              <textarea
+                rows={4}
+                placeholder="Ask a banking question locally with qwen3-vl:2b-instruct (or attach a statement, loan, or UPI screenshot below)..."
+                value={ollamaPrompt}
+                onChange={(e) => setOllamaPrompt(e.target.value)}
+                disabled={ollamaLoading}
+              />
+
+              <div className="pill-row">
+                {DOC_TYPES.map((d) => (
+                  <button
+                    key={d.value}
+                    type="button"
+                    className={`topic-pill ${ollamaDocType === d.value ? "active" : ""}`}
+                    onClick={() => setOllamaDocType(d.value)}
+                  >
+                    Image Type: {d.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="upload-dropzone">
+                <Upload size={22} />
+                <span>
+                  {ollamaFile
+                    ? `Attached image: ${ollamaFile.name} (${Math.round(ollamaFile.size / 1024)} KB)`
+                    : "Optional: attach PNG, JPG, or WEBP document screenshot for local Qwen3-VL vision"}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => setOllamaFile(e.target.files?.[0] ?? null)}
+                />
+              </label>
+
+              {ollamaPreview && (
+                <div className="preview-frame">
+                  <img src={ollamaPreview} alt="Attached document preview for local Ollama" />
+                </div>
+              )}
+
+              <div className="tutor-form-actions">
+                <div className="voice-controls">
+                  <label className="stream-toggle">
+                    <input
+                      type="checkbox"
+                      checked={ollamaUseRag}
+                      onChange={(e) => setOllamaUseRag(e.target.checked)}
+                    />
+                    <span>Ground answer in my ingested RAG documents</span>
+                  </label>
+                  {ollamaFile && (
+                    <button
+                      type="button"
+                      className="outline-btn"
+                      onClick={() => setOllamaFile(null)}
+                    >
+                      Clear Image
+                    </button>
+                  )}
+                </div>
+
+                <button type="submit" className="primary-btn compact-btn" disabled={ollamaLoading}>
+                  <Cpu size={15} />
+                  <span>{ollamaLoading ? "Generating Locally..." : "Generate Local Response"}</span>
+                </button>
+              </div>
+            </form>
+
+            {ollamaResult && (
+              <div className="answer-box">
+                <div className="answer-toolbar">
+                  <strong>
+                    Local AI Response ({ollamaResult.model} • {ollamaResult.mode})
+                  </strong>
+                  <button
+                    type="button"
+                    className="outline-btn"
+                    onClick={() => toggleSpeak(ollamaResult.answer)}
+                  >
+                    {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                    <span>{speaking ? "Stop Voice" : "Listen Aloud"}</span>
+                  </button>
+                </div>
+                <div className="answer-text">{ollamaResult.answer}</div>
+
+                {ollamaResult.sources?.length > 0 && (
+                  <div className="rag-sources-list">
+                    <strong>Retrieved Local RAG Sources</strong>
+                    {ollamaResult.sources.map((src) => (
+                      <div key={`${src.document_id}-${src.chunk_index}`} className="rag-source-card">
+                        <div className="rag-source-meta">
+                          <span>
+                            <strong>[{src.citation}] {src.title}</strong> ({src.document_type})
+                          </span>
+                          <span className="mono">
+                            chunk #{src.chunk_index} • score {src.score}
+                          </span>
+                        </div>
+                        <p>{src.excerpt}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="usage-footer mono">
+                  Model: {ollamaResult.model} • Mode: {ollamaResult.mode} •{" "}
+                  {ollamaResult.usage.total_tokens} tokens • {ollamaResult.latency_ms} ms • $0.000000
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 6: TOKENIZER */}
         {activeTab === "tokenize" && (
           <section className="info-card">
             <div className="tutor-section-head">

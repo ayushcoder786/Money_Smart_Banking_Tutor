@@ -62,6 +62,13 @@ const TUTOR_MODULES = [
     description:
       "Upload PDF, CSV, text, or image banking documents, ingest chunks, and ask cited RAG questions.",
   },
+  {
+    icon: Cpu,
+    title: "Local AI (Qwen3-VL)",
+    to: "/tutor?tab=ollama",
+    description:
+      "Run private offline banking explanations & statement image checks locally via Ollama (qwen3-vl:2b-instruct).",
+  },
 ];
 
 function formatUnixTimestamp(ts) {

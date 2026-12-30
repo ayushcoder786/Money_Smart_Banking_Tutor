@@ -13,6 +13,7 @@ from pymongo.errors import PyMongoError
 from controller.admin_controller import router as admin_router
 from controller.auth_controller import require_roles, router as auth_router
 from controller.gemini_controller import router as gemini_router
+from controller.ollama_controller import router as ollama_router
 from controller.rag_controller import router as rag_router
 from controller.user_controller import router as user_router
 from core.ai_client import get_ai_config_summary, probe_ollama_status
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_router)
     app.include_router(gemini_router)
     app.include_router(rag_router)
+    app.include_router(ollama_router)
 
     @app.get("/api/health", tags=["System"])
     def health_check() -> dict[str, Any]:

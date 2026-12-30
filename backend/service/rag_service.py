@@ -551,13 +551,21 @@ def _embed_query_for_candidates(
     return local_hash_embedding(query), "local-hash-256", "local_hash", estimate_local_tokens(query)
 
 
-def query_banking_rag(payload: RagQueryRequest, user: dict[str, Any]) -> RagResponse:
-    """Retrieve matching banking document chunks and generate a grounded tutor response."""
+def retrieve_accessible_chunks(
+    *,
+    query: str,
+    user: dict[str, Any],
+    document_ids: list[str] | None = None,
+    document_type: DocumentCategory | None = None,
+    top_k: int = 4,
+    allow_empty: bool = False,
+) -> tuple[list[RagSourceChunk], list[str], str, EmbeddingSource, int]:
+    """Retrieve and score top matching chunks accessible to `user`."""
     role = str(user.get("role", "user")).lower()
     requested_ids: list[str] | None = None
 
-    if payload.document_ids:
-        requested_ids = [did.strip() for did in payload.document_ids if did.strip()]
+    if document_ids:
+        requested_ids = [did.strip() for did in document_ids if did.strip()]
         for did in requested_ids:
             doc = get_rag_document_by_id(did)
             if doc is None:
@@ -569,23 +577,25 @@ def query_banking_rag(payload: RagQueryRequest, user: dict[str, Any]) -> RagResp
         user_id=user["id"],
         role=role,
         document_ids=requested_ids,
-        document_type=payload.document_type,
+        document_type=document_type,
     )
     if not candidates:
+        if allow_empty:
+            return [], [], "none", "local_hash", 0
         raise RagNotFoundError(
             "No ingested banking document chunks found. Upload a document via POST /rag/documentupload "
             "and ingest it via POST /rag/documentingestion first."
         )
 
     query_vec, embed_model, embed_source, embed_tokens = _embed_query_for_candidates(
-        payload.query,
+        query,
         candidates,
     )
 
     scored: list[tuple[float, dict[str, Any]]] = []
     for chunk in candidates:
         chunk_vec = chunk.get("embedding") or []
-        lexical = _lexical_overlap_score(payload.query, str(chunk.get("text", "")))
+        lexical = _lexical_overlap_score(query, str(chunk.get("text", "")))
         if isinstance(chunk_vec, list) and len(chunk_vec) == len(query_vec):
             semantic = max(0.0, cosine_similarity(query_vec, chunk_vec))
             hybrid = round(0.75 * semantic + 0.25 * lexical, 4)
@@ -594,7 +604,7 @@ def query_banking_rag(payload: RagQueryRequest, user: dict[str, Any]) -> RagResp
         scored.append((hybrid, chunk))
 
     scored.sort(key=lambda item: item[0], reverse=True)
-    top_hits = scored[: payload.top_k]
+    top_hits = scored[:top_k]
 
     context_blocks: list[str] = []
     sources: list[RagSourceChunk] = []
@@ -620,6 +630,20 @@ def query_banking_rag(payload: RagQueryRequest, user: dict[str, Any]) -> RagResp
                 excerpt=excerpt,
             )
         )
+
+    return sources, context_blocks, embed_model, embed_source, embed_tokens
+
+
+def query_banking_rag(payload: RagQueryRequest, user: dict[str, Any]) -> RagResponse:
+    """Retrieve matching banking document chunks and generate a grounded tutor response."""
+    sources, context_blocks, embed_model, embed_source, embed_tokens = retrieve_accessible_chunks(
+        query=payload.query,
+        user=user,
+        document_ids=payload.document_ids,
+        document_type=payload.document_type,
+        top_k=payload.top_k,
+        allow_empty=False,
+    )
 
     topic_note = TOPIC_INSTRUCTIONS.get(payload.topic, TOPIC_INSTRUCTIONS["general"])
     lang_note = LANGUAGE_DIRECTIVES.get(payload.language, LANGUAGE_DIRECTIVES["en"])

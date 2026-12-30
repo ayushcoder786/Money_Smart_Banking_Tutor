@@ -23,8 +23,10 @@
    - `POST /rag/documentupload` — upload banking documents (`PDF`, `TXT`, `MD`, `CSV`, `JSON`, or `PNG`/`JPG`/`WEBP` statement/loan/UPI screenshots via Gemini/Ollama OCR)
    - `POST /rag/documentingestion` — chunk banking text and index `gemini-embedding-001` vectors (with local hash fallback) in MongoDB Atlas (`rag_documents` & `rag_chunks`)
    - `POST /rag/rag` — hybrid semantic + lexical retrieval with RBAC scoping (`private` user docs + `global` admin knowledge base) and grounded, cited explanations
-4. **React Frontend (`frontend/`)**
-   - `/login`, `/signup` (role selector + Admin invite code), `/dashboard`, `/tutor` (**Ask Tutor**, **Document Image**, **Voice Tutor** with browser `MediaRecorder` + SpeechSynthesis read-aloud, **Document RAG**, **Token Counter**, **Token Economics**), and `/admin`
+4. **Local AI Ollama Service (`backend/controller/ollama_controller.py`)**
+   - `POST /ollama/generate` — local offline-capable banking explanations, multimodal statement/loan/UPI screenshot analysis (`qwen3-vl:2b-instruct`), and optional local RAG grounding (`$0.00` cloud cost)
+5. **React Frontend (`frontend/`)**
+   - `/login`, `/signup` (role selector + Admin invite code), `/dashboard`, `/tutor` (**Ask Tutor**, **Document Image**, **Voice Tutor** with browser `MediaRecorder` + SpeechSynthesis read-aloud, **Document RAG**, **Local AI (Ollama)**, **Token Counter**, **Token Economics**), and `/admin`
 
 ## Running Locally
 

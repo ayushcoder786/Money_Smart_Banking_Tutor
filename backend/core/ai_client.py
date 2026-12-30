@@ -244,23 +244,28 @@ def gemini_count_tokens(text: str, timeout_seconds: float = 15.0) -> tuple[int, 
         return estimate_local_tokens(text), settings.gemini_model, "local_estimate"
 
 
-def ollama_analyze_image(
+def ollama_chat_generate(
     *,
     system_instruction: str,
     prompt: str,
-    image_bytes: bytes,
-    timeout_seconds: float = 90.0,
+    image_bytes: bytes | None = None,
+    temperature: float = 0.3,
+    timeout_seconds: float = 120.0,
 ) -> tuple[str, dict[str, int], str]:
-    """Analyze a document image using the configured local Ollama vision model."""
+    """Generate a text or multimodal response using the configured local Ollama model."""
     settings = get_settings()
     url = f"{settings.ollama_baseurl}/api/chat"
-    b64_img = base64.b64encode(image_bytes).decode("ascii")
-    body = {
+    user_message: dict[str, Any] = {"role": "user", "content": prompt}
+    if image_bytes:
+        user_message["images"] = [base64.b64encode(image_bytes).decode("ascii")]
+
+    body: dict[str, Any] = {
         "model": settings.ollama_model,
         "stream": False,
+        "options": {"temperature": temperature},
         "messages": [
             {"role": "system", "content": system_instruction},
-            {"role": "user", "content": prompt, "images": [b64_img]},
+            user_message,
         ],
     }
 
@@ -277,15 +282,42 @@ def ollama_analyze_image(
             f"Ollama returned {resp.status_code} for model {settings.ollama_model}: {resp.text}"
         )
 
-    data = resp.json()
-    answer = str((data.get("message") or {}).get("content", "")).strip()
-    in_tok = int(data.get("prompt_eval_count", 0) or estimate_local_tokens(prompt))
-    out_tok = int(data.get("eval_count", 0) or estimate_local_tokens(answer))
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise AIProviderError("Ollama returned invalid JSON.") from exc
+
+    if isinstance(data, dict) and data.get("error"):
+        raise AIProviderError(f"Ollama error for {settings.ollama_model}: {data['error']}")
+
+    message = data.get("message") if isinstance(data, dict) else None
+    answer = str((message or {}).get("content", "")).strip()
+    if not answer:
+        raise AIProviderError(f"Ollama model {settings.ollama_model} returned an empty response.")
+
+    in_tok = int((data.get("prompt_eval_count") if isinstance(data, dict) else 0) or estimate_local_tokens(prompt))
+    out_tok = int((data.get("eval_count") if isinstance(data, dict) else 0) or estimate_local_tokens(answer))
     return answer, {
         "input_tokens": in_tok,
         "output_tokens": out_tok,
         "total_tokens": in_tok + out_tok,
     }, settings.ollama_model
+
+
+def ollama_analyze_image(
+    *,
+    system_instruction: str,
+    prompt: str,
+    image_bytes: bytes,
+    timeout_seconds: float = 90.0,
+) -> tuple[str, dict[str, int], str]:
+    """Analyze a document image using the configured local Ollama vision model."""
+    return ollama_chat_generate(
+        system_instruction=system_instruction,
+        prompt=prompt,
+        image_bytes=image_bytes,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def local_hash_embedding(text: str, dim: int = 256) -> list[float]:

@@ -218,3 +218,38 @@ export function queryRagTutor(
     body,
   });
 }
+
+export async function generateWithOllama(
+  token,
+  {
+    prompt = "",
+    topic = "general",
+    documentType = "statement",
+    language = "en",
+    useRag = false,
+    temperature = 0.3,
+    file = null,
+  }
+) {
+  const form = new FormData();
+  form.append("prompt", prompt);
+  form.append("topic", topic);
+  form.append("document_type", documentType);
+  form.append("language", language);
+  form.append("use_rag", String(Boolean(useRag)));
+  form.append("temperature", String(temperature));
+  if (file) {
+    form.append("file", file);
+  }
+
+  const resp = await fetch(`${API_BASE}/ollama/generate`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw new Error(parseApiError(data, resp.status));
+  }
+  return data;
+}
