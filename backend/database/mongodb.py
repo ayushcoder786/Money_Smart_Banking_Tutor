@@ -1,0 +1,205 @@
+"""MongoDB Atlas connection management and user/session queries."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+import certifi
+from bson import ObjectId
+from pymongo import ASCENDING, DESCENDING, MongoClient
+from pymongo.database import Database
+from pymongo.errors import DuplicateKeyError
+
+from core.config import get_settings
+
+_client: MongoClient[dict[str, Any]] | None = None
+_db_override: Any | None = None
+
+
+def utc_now() -> datetime:
+    """Return the current UTC datetime."""
+    return datetime.now(timezone.utc)
+
+
+def utc_now_iso() -> str:
+    """Return the current UTC timestamp as an ISO-8601 string."""
+    return utc_now().isoformat()
+
+
+def set_database_override(db: Any | None) -> None:
+    """Override the active database instance (primarily for isolated unit tests)."""
+    global _db_override
+    _db_override = db
+
+
+def get_client() -> MongoClient[dict[str, Any]]:
+    """Return the singleton MongoClient connected to MongoDB Atlas."""
+    global _client
+    if _client is None:
+        settings = get_settings()
+        if not settings.mongodb_uri:
+            raise RuntimeError(
+                "MONGODB_URI is not configured. Set it in backend/.env before starting the server."
+            )
+        _client = MongoClient(
+            settings.mongodb_uri,
+            tlsCAFile=certifi.where(),
+            serverSelectionTimeoutMS=5000,
+            connectTimeoutMS=10000,
+            socketTimeoutMS=10000,
+        )
+    return _client
+
+
+def get_database() -> Database[dict[str, Any]] | Any:
+    """Return the dedicated Money-Smart Banking Tutor database inside the Atlas cluster."""
+    if _db_override is not None:
+        return _db_override
+    settings = get_settings()
+    return get_client()[settings.mongodb_db_name]
+
+
+def close_db() -> None:
+    """Close the MongoDB client connection cleanly on shutdown."""
+    global _client
+    if _client is not None:
+        _client.close()
+        _client = None
+
+
+def init_db() -> None:
+    """Verify Atlas connectivity and ensure required indexes exist."""
+    db = get_database()
+    if _db_override is None:
+        get_client().admin.command("ping")
+
+    users = db["users"]
+    users.create_index([("email", ASCENDING)], unique=True, name="uniq_users_email")
+
+    login_history = db["login_history"]
+    login_history.create_index(
+        [("user_id", ASCENDING), ("timestamp", DESCENDING)],
+        name="idx_login_history_user_time",
+    )
+
+    revoked_tokens = db["revoked_tokens"]
+    revoked_tokens.create_index([("jti", ASCENDING)], unique=True, name="uniq_revoked_jti")
+    revoked_tokens.create_index(
+        [("expires_at_dt", ASCENDING)],
+        expireAfterSeconds=0,
+        name="ttl_revoked_tokens",
+    )
+
+
+def ping_db() -> bool:
+    """Return True if the active MongoDB instance responds to ping."""
+    if _db_override is not None:
+        return True
+    get_client().admin.command("ping")
+    return True
+
+
+def serialize_user(doc: dict[str, Any]) -> dict[str, Any]:
+    """Convert a MongoDB user document into a safe API dictionary without secrets."""
+    return {
+        "id": str(doc["_id"]),
+        "full_name": doc["full_name"],
+        "email": doc["email"],
+        "preferred_language": doc["preferred_language"],
+        "created_at": doc["created_at"],
+        "last_login_at": doc.get("last_login_at"),
+        "login_count": int(doc.get("login_count", 1)),
+    }
+
+
+def get_user_by_email(email: str) -> dict[str, Any] | None:
+    """Fetch a user document (including password_hash) by normalized email."""
+    return get_database()["users"].find_one({"email": email})
+
+
+def get_user_by_id(user_id: str) -> dict[str, Any] | None:
+    """Fetch a safe user document by ObjectId string."""
+    if not ObjectId.is_valid(user_id):
+        return None
+    return get_database()["users"].find_one(
+        {"_id": ObjectId(user_id)},
+        {"password_hash": 0},
+    )
+
+
+def create_user(
+    *,
+    full_name: str,
+    email: str,
+    password_hash: str,
+    preferred_language: str,
+) -> dict[str, Any]:
+    """Insert a new user document into `users` and return the created document."""
+    now_iso = utc_now_iso()
+    doc: dict[str, Any] = {
+        "full_name": full_name,
+        "email": email,
+        "password_hash": password_hash,
+        "preferred_language": preferred_language,
+        "created_at": now_iso,
+        "last_login_at": now_iso,
+        "login_count": 1,
+    }
+    result = get_database()["users"].insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return doc
+
+
+def update_last_login(user_id: str) -> tuple[str, int]:
+    """Update `last_login_at` and increment `login_count` for a user."""
+    now_iso = utc_now_iso()
+    updated = get_database()["users"].find_one_and_update(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"last_login_at": now_iso}, "$inc": {"login_count": 1}},
+        return_document=True,
+    )
+    login_count = int(updated.get("login_count", 1)) if updated else 1
+    return now_iso, login_count
+
+
+def record_login_event(
+    *,
+    user_id: str,
+    email: str,
+    event_type: str,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> None:
+    """Store an account creation or login activity log in `login_history`."""
+    get_database()["login_history"].insert_one(
+        {
+            "user_id": str(user_id),
+            "email": email,
+            "event_type": event_type,
+            "ip_address": ip_address,
+            "user_agent": user_agent,
+            "timestamp": utc_now_iso(),
+        }
+    )
+
+
+def revoke_token(*, jti: str, expires_at: int) -> None:
+    """Persist a logged-out JWT ID with a TTL expiration timestamp."""
+    expires_at_dt = datetime.fromtimestamp(expires_at, tz=timezone.utc)
+    try:
+        get_database()["revoked_tokens"].insert_one(
+            {
+                "jti": jti,
+                "expires_at": expires_at,
+                "expires_at_dt": expires_at_dt,
+            }
+        )
+    except DuplicateKeyError:
+        pass
+
+
+def is_token_revoked(jti: str) -> bool:
+    """Return True if the JWT ID has been explicitly revoked."""
+    doc = get_database()["revoked_tokens"].find_one({"jti": jti}, {"_id": 1})
+    return doc is not None
