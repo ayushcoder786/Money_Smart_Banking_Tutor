@@ -32,6 +32,19 @@ async function apiJson(path, { method = "GET", token, body } = {}) {
   return data;
 }
 
+async function apiMultipart(path, token, form) {
+  const resp = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw new Error(parseApiError(data, resp.status));
+  }
+  return data;
+}
+
 export function fetchHealthSummary() {
   return apiJson("/api/health");
 }
@@ -95,7 +108,7 @@ export async function streamBankingTutor(
   }
 }
 
-export async function analyzeDocumentImage(
+export function analyzeDocumentImage(
   token,
   { file, documentType, question, language, provider }
 ) {
@@ -105,20 +118,10 @@ export async function analyzeDocumentImage(
   form.append("question", question || "");
   form.append("language", language);
   form.append("provider", provider);
-
-  const resp = await fetch(`${API_BASE}/api/gemini/image`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok) {
-    throw new Error(parseApiError(data, resp.status));
-  }
-  return data;
+  return apiMultipart("/api/gemini/image", token, form);
 }
 
-export async function askVoiceTutor(
+export function askVoiceTutor(
   token,
   { audioBlob, filename = "voice-question.webm", topic, language }
 ) {
@@ -126,17 +129,7 @@ export async function askVoiceTutor(
   form.append("audio", audioBlob, filename);
   form.append("topic", topic);
   form.append("language", language);
-
-  const resp = await fetch(`${API_BASE}/api/gemini/voice`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok) {
-    throw new Error(parseApiError(data, resp.status));
-  }
-  return data;
+  return apiMultipart("/api/gemini/voice", token, form);
 }
 
 export function tokenizeText(token, text) {
@@ -154,7 +147,7 @@ export function fetchTokenEconomics(token, scope = "me") {
   });
 }
 
-export async function uploadRagDocument(
+export function uploadRagDocument(
   token,
   { file, documentType, title = "", scope = "private", visionProvider = "gemini" }
 ) {
@@ -164,17 +157,7 @@ export async function uploadRagDocument(
   form.append("title", title);
   form.append("scope", scope);
   form.append("vision_provider", visionProvider);
-
-  const resp = await fetch(`${API_BASE}/rag/documentupload`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok) {
-    throw new Error(parseApiError(data, resp.status));
-  }
-  return data;
+  return apiMultipart("/rag/documentupload", token, form);
 }
 
 export function ingestRagDocuments(
@@ -219,7 +202,7 @@ export function queryRagTutor(
   });
 }
 
-export async function generateWithOllama(
+export function generateWithOllama(
   token,
   {
     prompt = "",
@@ -241,15 +224,28 @@ export async function generateWithOllama(
   if (file) {
     form.append("file", file);
   }
+  return apiMultipart("/ollama/generate", token, form);
+}
 
-  const resp = await fetch(`${API_BASE}/ollama/generate`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
+export function fetchTransformerArchitecture(token) {
+  return apiJson("/transformer/architecture", {
+    method: "GET",
+    token,
   });
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok) {
-    throw new Error(parseApiError(data, resp.status));
-  }
-  return data;
+}
+
+export function inspectTransformerPass(
+  token,
+  { text, dModel = 16, numHeads = 4, causalMask = false }
+) {
+  return apiJson("/transformer/inspect", {
+    method: "POST",
+    token,
+    body: {
+      text,
+      d_model: Number(dModel),
+      num_heads: Number(numHeads),
+      causal_mask: Boolean(causalMask),
+    },
+  });
 }

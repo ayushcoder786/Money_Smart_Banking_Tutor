@@ -6,6 +6,7 @@ import time
 from typing import Any, Literal
 
 from core.ai_client import ollama_chat_generate
+from core.languages import LANGUAGE_DIRECTIVES
 from database.mongodb import record_token_usage
 from models.gemini_model import (
     DocumentCategory,
@@ -17,7 +18,6 @@ from models.ollama_model import OllamaGenerateResponse
 from models.rag_model import RagSourceChunk
 from service.gemini_service import (
     DOCUMENT_INSTRUCTIONS,
-    LANGUAGE_DIRECTIVES,
     TOPIC_INSTRUCTIONS,
 )
 from service.rag_service import retrieve_accessible_chunks

@@ -14,9 +14,11 @@ import {
   LogOut,
   MessageSquareText,
   Mic,
+  Network,
   Send,
   Shield,
   Square,
+  Trash2,
   Upload,
   UserCheck,
   Volume2,
@@ -28,13 +30,16 @@ import {
   askVoiceTutor,
   fetchHealthSummary,
   fetchTokenEconomics,
+  fetchTransformerArchitecture,
   generateWithOllama,
   ingestRagDocuments,
+  inspectTransformerPass,
   queryRagTutor,
   streamBankingTutor,
   tokenizeText,
   uploadRagDocument,
 } from "../api/tutorApi";
+import { LANGUAGE_OPTIONS as LANGUAGES, getSpeechLocale } from "../constants/languages";
 import { useAuth } from "../context/AuthContext";
 
 const TABS = [
@@ -43,6 +48,7 @@ const TABS = [
   { id: "voice", label: "Voice Tutor", icon: Mic },
   { id: "rag", label: "Document RAG", icon: FileSearch },
   { id: "ollama", label: "Local AI (Ollama)", icon: Cpu },
+  { id: "transformer", label: "Transformer", icon: Network },
   { id: "tokenize", label: "Token Counter", icon: Calculator },
   { id: "economics", label: "Token Economics", icon: BarChart3 },
 ];
@@ -59,12 +65,6 @@ const DOC_TYPES = [
   { value: "loan", label: "Loan / EMI Sheet" },
   { value: "upi", label: "UPI Screenshot / QR" },
   { value: "general", label: "Other Financial Doc" },
-];
-
-const LANGUAGES = [
-  { value: "en", label: "English" },
-  { value: "hi", label: "Hindi" },
-  { value: "hinglish", label: "Hinglish" },
 ];
 
 const SAMPLE_PROMPTS = [
@@ -87,6 +87,7 @@ export default function TutorPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get("tab") || "ask";
   const initialTopic = searchParams.get("topic") || "statements";
+  const initialPrompt = searchParams.get("q") || "";
 
   const [activeTab, setActiveTab] = useState(
     TABS.some((t) => t.id === initialTab) ? initialTab : "ask"
@@ -99,7 +100,7 @@ export default function TutorPage() {
     TOPICS.some((t) => t.value === initialTopic) ? initialTopic : "statements"
   );
   const [language, setLanguage] = useState(user?.preferred_language || "en");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [useStream, setUseStream] = useState(true);
   const [askLoading, setAskLoading] = useState(false);
   const [askError, setAskError] = useState("");
@@ -127,6 +128,7 @@ export default function TutorPage() {
   const [voiceResult, setVoiceResult] = useState(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
+  const audioInputRef = useRef(null);
 
   // Tokenize state
   const [tokText, setTokText] = useState("");
@@ -175,7 +177,26 @@ export default function TutorPage() {
   const [ollamaError, setOllamaError] = useState("");
   const [ollamaResult, setOllamaResult] = useState(null);
 
+  // Transformer Architecture Lab state
+  const [tfArch, setTfArch] = useState(null);
+  const [tfText, setTfText] = useState(
+    "02-Oct NACH debit charge INR 250 due to low balance"
+  );
+  const [tfDim, setTfDim] = useState(16);
+  const [tfHeads, setTfHeads] = useState(4);
+  const [tfCausal, setTfCausal] = useState(false);
+  const [tfHeadIdx, setTfHeadIdx] = useState(0);
+  const [tfLoading, setTfLoading] = useState(false);
+  const [tfError, setTfError] = useState("");
+  const [tfResult, setTfResult] = useState(null);
+
   const isAdmin = user?.role === "admin";
+
+  useEffect(() => {
+    if (user?.preferred_language) {
+      setLanguage(user.preferred_language);
+    }
+  }, [user?.preferred_language]);
 
   useEffect(() => {
     fetchHealthSummary()
@@ -220,7 +241,12 @@ export default function TutorPage() {
     if (activeTab === "economics" && token) {
       loadEconomics(econScope);
     }
-  }, [activeTab, econScope, token]);
+    if (activeTab === "transformer" && token && !tfArch) {
+      fetchTransformerArchitecture(token)
+        .then(setTfArch)
+        .catch(() => {});
+    }
+  }, [activeTab, econScope, token, tfArch]);
 
   function selectTab(id) {
     setActiveTab(id);
@@ -236,7 +262,7 @@ export default function TutorPage() {
     }
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = language === "hi" ? "hi-IN" : "en-IN";
+    utter.lang = getSpeechLocale(language);
     utter.onend = () => setSpeaking(false);
     utter.onerror = () => setSpeaking(false);
     setSpeaking(true);
@@ -337,6 +363,11 @@ export default function TutorPage() {
         stream.getTracks().forEach((t) => t.stop());
       };
       mediaRecorderRef.current = recorder;
+      setAudioBlob(null);
+      setVoiceResult(null);
+      if (audioInputRef.current) {
+        audioInputRef.current.value = "";
+      }
       recorder.start();
       setRecording(true);
     } catch {
@@ -348,6 +379,16 @@ export default function TutorPage() {
     if (mediaRecorderRef.current && recording) {
       mediaRecorderRef.current.stop();
       setRecording(false);
+    }
+  }
+
+  function clearAudio() {
+    setAudioBlob(null);
+    setAudioFilename("voice-question.webm");
+    setVoiceError("");
+    setVoiceResult(null);
+    if (audioInputRef.current) {
+      audioInputRef.current.value = "";
     }
   }
 
@@ -500,6 +541,30 @@ export default function TutorPage() {
       setOllamaError(err.message || "Local Ollama generation failed.");
     } finally {
       setOllamaLoading(false);
+    }
+  }
+
+  async function handleTransformerSubmit(e) {
+    e.preventDefault();
+    if (!tfText.trim()) {
+      setTfError("Please enter a banking sentence to inspect.");
+      return;
+    }
+    setTfError("");
+    setTfLoading(true);
+    try {
+      const res = await inspectTransformerPass(token, {
+        text: tfText,
+        dModel: tfDim,
+        numHeads: tfHeads,
+        causalMask: tfCausal,
+      });
+      setTfResult(res);
+      setTfHeadIdx(0);
+    } catch (err) {
+      setTfError(err.message || "Transformer inspection failed.");
+    } finally {
+      setTfLoading(false);
     }
   }
 
@@ -834,9 +899,14 @@ export default function TutorPage() {
             <form className="tutor-form" onSubmit={handleVoiceSubmit}>
               <div className="voice-controls">
                 {!recording ? (
-                  <button type="button" className="outline-btn" onClick={startRecording}>
+                  <button
+                    type="button"
+                    className="outline-btn"
+                    onClick={startRecording}
+                    disabled={voiceLoading}
+                  >
                     <Mic size={16} />
-                    <span>Record Voice Question</span>
+                    <span>{audioUrl ? "Re-record Voice" : "Record Voice Question"}</span>
                   </button>
                 ) : (
                   <button type="button" className="danger-btn" onClick={stopRecording}>
@@ -847,24 +917,51 @@ export default function TutorPage() {
 
                 <label className="outline-btn file-btn">
                   <Upload size={15} />
-                  <span>Upload Audio File</span>
+                  <span>{audioUrl ? "Choose Another Audio" : "Upload Audio File"}</span>
                   <input
+                    ref={audioInputRef}
                     type="file"
                     accept="audio/*"
+                    disabled={recording || voiceLoading}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) {
                         setAudioBlob(f);
                         setAudioFilename(f.name);
+                        setVoiceError("");
+                        setVoiceResult(null);
                       }
+                      e.target.value = "";
                     }}
                   />
                 </label>
+
+                {audioUrl && !recording && (
+                  <button
+                    type="button"
+                    className="danger-btn"
+                    onClick={clearAudio}
+                    disabled={voiceLoading}
+                  >
+                    <Trash2 size={15} />
+                    <span>Remove Audio</span>
+                  </button>
+                )}
               </div>
 
               {audioUrl && (
                 <div className="audio-preview">
-                  <span className="mono">{audioFilename}</span>
+                  <div className="audio-preview-header">
+                    <span className="mono">{audioFilename}</span>
+                    <button
+                      type="button"
+                      className="table-action-btn"
+                      onClick={clearAudio}
+                      disabled={voiceLoading}
+                    >
+                      Remove
+                    </button>
+                  </div>
                   <audio controls src={audioUrl} />
                 </div>
               )}
@@ -1431,7 +1528,265 @@ export default function TutorPage() {
           </section>
         )}
 
-        {/* TAB 6: TOKENIZER */}
+        {/* TAB 6: TRANSFORMER ARCHITECTURE */}
+        {activeTab === "transformer" && (
+          <div className="rag-stack">
+            <section className="info-card">
+              <div className="tutor-section-head">
+                <div>
+                  <h2>Transformer Architecture Blueprint (Module 2)</h2>
+                  <p>
+                    From-scratch Transformer pipeline (`GET /transformer/architecture` &amp;{" "}
+                    <code>POST /transformer/inspect</code>) mapped to Money-Smart Banking Tutor.
+                  </p>
+                </div>
+              </div>
+
+              {tfArch && (
+                <>
+                  <div className="stack-strip no-border">
+                    <span className="stack-chip mono">{tfArch.equation_attention}</span>
+                    <span className="stack-chip mono">{tfArch.equation_positional_encoding}</span>
+                  </div>
+
+                  <div className="tf-stage-grid">
+                    {tfArch.stages.map((st) => (
+                      <div key={st.stage} className="tf-stage-card">
+                        <div className="tf-stage-num">Stage {st.stage}</div>
+                        <strong>{st.component}</strong>
+                        <code className="tf-formula">{st.formula}</code>
+                        <p>{st.purpose_in_banking_tutor}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="tf-model-grid">
+                    {tfArch.project_models.map((m) => (
+                      <div key={m.name} className="tf-stage-card">
+                        <span className="event-pill">{m.model_id}</span>
+                        <strong>{m.name}</strong>
+                        <p>{m.architecture_role}</p>
+                        <small className="mono">{m.context_or_dim}</small>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+
+            <section className="info-card">
+              <div className="tutor-section-head">
+                <div>
+                  <h2>Interactive Self-Attention &amp; Layer Inspector</h2>
+                  <p>
+                    Run a live forward pass (`E + PE` → `Multi-Head Attention` → `LayerNorm` →{" "}
+                    `GELU FFN` → `Banking Topic Head`) on any banking text.
+                  </p>
+                </div>
+              </div>
+
+              <div className="starter-row">
+                {SAMPLE_PROMPTS.map((sample) => (
+                  <button
+                    key={sample.topic}
+                    type="button"
+                    className="starter-chip"
+                    onClick={() => setTfText(sample.text)}
+                  >
+                    {sample.text}
+                  </button>
+                ))}
+              </div>
+
+              {tfError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{tfError}</span>
+                </div>
+              )}
+
+              <form className="tutor-form" onSubmit={handleTransformerSubmit}>
+                <textarea
+                  rows={2}
+                  value={tfText}
+                  onChange={(e) => setTfText(e.target.value)}
+                  placeholder="Enter a bank statement line, loan term, or UPI request..."
+                  disabled={tfLoading}
+                />
+
+                <div className="rag-ingest-grid">
+                  <div>
+                    <label className="rag-field-label" htmlFor="tf-dmodel">
+                      Embedding Dim (d_model)
+                    </label>
+                    <select
+                      id="tf-dmodel"
+                      className="plain-select"
+                      style={{ width: "100%" }}
+                      value={tfDim}
+                      onChange={(e) => setTfDim(Number(e.target.value))}
+                    >
+                      <option value={8}>8</option>
+                      <option value={16}>16</option>
+                      <option value={32}>32</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="rag-field-label" htmlFor="tf-heads">
+                      Attention Heads (h)
+                    </label>
+                    <select
+                      id="tf-heads"
+                      className="plain-select"
+                      style={{ width: "100%" }}
+                      value={tfHeads}
+                      onChange={(e) => setTfHeads(Number(e.target.value))}
+                    >
+                      <option value={2}>2 heads</option>
+                      <option value={4}>4 heads</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="rag-field-label" htmlFor="tf-mask">
+                      Attention Mask
+                    </label>
+                    <select
+                      id="tf-mask"
+                      className="plain-select"
+                      style={{ width: "100%" }}
+                      value={tfCausal ? "causal" : "bidirectional"}
+                      onChange={(e) => setTfCausal(e.target.value === "causal")}
+                    >
+                      <option value="bidirectional">Encoder (Bidirectional)</option>
+                      <option value="causal">Decoder (Causal Mask)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="tutor-form-actions right">
+                  <button type="submit" className="primary-btn compact-btn" disabled={tfLoading}>
+                    <Network size={15} />
+                    <span>{tfLoading ? "Running Forward Pass..." : "Run Transformer Block"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {tfResult && (
+                <div className="answer-box">
+                  <div className="answer-toolbar">
+                    <strong>
+                      Forward Pass Complete ({tfResult.seq_len} tokens • d_model={tfResult.d_model} •{" "}
+                      d_k={tfResult.d_k} • d_ff={tfResult.d_ff})
+                    </strong>
+                    <div className="pill-row">
+                      {tfResult.attention_heads.map((h, idx) => (
+                        <button
+                          key={h.head}
+                          type="button"
+                          className={`topic-pill ${tfHeadIdx === idx ? "active" : ""}`}
+                          onClick={() => setTfHeadIdx(idx)}
+                        >
+                          Head {h.head}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Attention Heatmap Matrix */}
+                  <div className="tf-heatmap-wrap">
+                    <table className="tf-heatmap-table">
+                      <thead>
+                        <tr>
+                          <th>Query \ Key</th>
+                          {tfResult.tokens.map((tok, idx) => (
+                            <th key={`k-${idx}`} className="mono">
+                              {tok}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(tfResult.attention_heads[tfHeadIdx]?.weights || []).map((row, rIdx) => (
+                          <tr key={`q-${rIdx}`}>
+                            <th className="mono">{tfResult.tokens[rIdx]}</th>
+                            {row.map((val, cIdx) => {
+                              const alpha = Math.min(0.85, Math.max(0.04, val * 1.4));
+                              return (
+                                <td
+                                  key={`c-${rIdx}-${cIdx}`}
+                                  className="mono"
+                                  style={{
+                                    backgroundColor: `rgba(19, 97, 74, ${alpha})`,
+                                    color: alpha > 0.45 ? "#ffffff" : "var(--text)",
+                                  }}
+                                  title={`${tfResult.tokens[rIdx]} -> ${tfResult.tokens[cIdx]}: ${val}`}
+                                >
+                                  {val.toFixed(2)}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Layer Trace + Intent Head */}
+                  <div className="tf-two-col">
+                    <div className="rag-sources-list">
+                      <strong>Layer-by-Layer Tensor Trace</strong>
+                      {tfResult.layers.map((layer) => (
+                        <div key={layer.step} className="rag-source-card">
+                          <div className="rag-source-meta">
+                            <strong>
+                              {layer.step}. {layer.name}
+                            </strong>
+                            <span className="mono">{layer.shape}</span>
+                          </div>
+                          <p>
+                            {layer.detail} (norm: <span className="mono">{layer.sample_norm}</span>)
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="rag-sources-list">
+                      <strong>Banking Intent Classification Head</strong>
+                      {tfResult.domain_predictions.map((pred) => {
+                        const pct = Math.round(pred.probability * 100);
+                        return (
+                          <div key={pred.topic} className="rag-source-card">
+                            <div className="rag-source-meta">
+                              <strong>{pred.topic}</strong>
+                              <span className="mono">{pct}%</span>
+                            </div>
+                            <div className="tf-prob-track">
+                              <div className="tf-prob-fill" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <strong>Strongest Self-Attention Links</strong>
+                      {tfResult.top_attention_links.slice(0, 5).map((link, idx) => (
+                        <div key={idx} className="rag-source-card">
+                          <div className="rag-source-meta">
+                            <span className="mono">
+                              H{link.head}: {link.from_token} → {link.to_token}
+                            </span>
+                            <span className="mono">{link.weight.toFixed(3)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* TAB 7: TOKENIZER */}
         {activeTab === "tokenize" && (
           <section className="info-card">
             <div className="tutor-section-head">

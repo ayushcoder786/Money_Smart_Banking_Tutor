@@ -10,6 +10,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from core.languages import LANGUAGE_CODES
 from core.security import hash_password
 from database.mongodb import (
     close_db,
@@ -31,7 +32,7 @@ def main() -> int:
     parser.add_argument(
         "--language",
         default="en",
-        choices=["en", "hi", "hinglish"],
+        choices=LANGUAGE_CODES,
         help="Preferred tutor language",
     )
     args = parser.parse_args()

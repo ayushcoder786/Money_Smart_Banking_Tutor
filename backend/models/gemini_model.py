@@ -6,9 +6,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from core.languages import LanguageCode
+
 TutorTopic = Literal["general", "statements", "loans", "upi_safety"]
 DocumentCategory = Literal["statement", "loan", "upi", "general"]
-LanguageCode = Literal["en", "hi", "hinglish"]
 VisionProvider = Literal["gemini", "ollama"]
 
 

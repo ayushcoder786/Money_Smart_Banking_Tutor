@@ -141,7 +141,7 @@ def documentingestion(
     summary="Ragresponse",
     description=(
         "Retrieve the top matching banking document chunks from MongoDB Atlas and generate a "
-        "grounded, citation-backed Money-Smart Banking Tutor response in English, Hindi, or Hinglish."
+        "grounded, citation-backed Money-Smart Banking Tutor response in the selected Indian language or English."
     ),
 )
 def ragresponse(

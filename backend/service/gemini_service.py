@@ -17,6 +17,7 @@ from core.ai_client import (
     ollama_analyze_image,
 )
 from core.config import get_settings
+from core.languages import LANGUAGE_DIRECTIVES
 from database.mongodb import get_token_economics, record_token_usage
 from models.gemini_model import (
     DocumentCategory,
@@ -34,12 +35,6 @@ from models.gemini_model import (
     VisionProvider,
     VoiceTutorResponse,
 )
-
-LANGUAGE_DIRECTIVES = {
-    "en": "Respond in clear, simple English.",
-    "hi": "Respond in simple, polite Hindi (Devanagari script) using everyday banking terms.",
-    "hinglish": "Respond in natural conversational Hinglish (Hindi written in English script) that everyday Indian bank customers easily understand.",
-}
 
 TOPIC_INSTRUCTIONS = {
     "general": (

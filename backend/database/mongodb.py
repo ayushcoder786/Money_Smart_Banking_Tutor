@@ -245,6 +245,19 @@ def update_user_role(user_id: str, role: str) -> dict[str, Any] | None:
     return serialize_user(updated) if updated else None
 
 
+def update_user_language(user_id: str, preferred_language: str) -> dict[str, Any] | None:
+    """Update a user's preferred tutor language by ObjectId string and return the safe profile."""
+    if not ObjectId.is_valid(user_id):
+        return None
+    updated = get_database()["users"].find_one_and_update(
+        {"_id": ObjectId(user_id)},
+        {"$set": {"preferred_language": preferred_language}},
+        projection={"password_hash": 0},
+        return_document=True,
+    )
+    return serialize_user(updated) if updated else None
+
+
 def list_login_history(limit: int = 50) -> list[dict[str, Any]]:
     """Return recent signup and login audit entries newest first."""
     cursor = (

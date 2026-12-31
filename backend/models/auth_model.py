@@ -6,7 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-SUPPORTED_LANGUAGES = {"en", "hi", "hinglish"}
+from core.languages import SUPPORTED_LANGUAGES, normalize_language_code
+
 SUPPORTED_ROLES = {"user", "admin"}
 RoleType = Literal["user", "admin"]
 
@@ -48,11 +49,7 @@ class SignupRequest(BaseModel):
     @field_validator("preferred_language")
     @classmethod
     def validate_language(cls, value: str) -> str:
-        normalized = value.strip().lower()
-        if normalized not in SUPPORTED_LANGUAGES:
-            allowed = ", ".join(sorted(SUPPORTED_LANGUAGES))
-            raise ValueError(f"Preferred language must be one of: {allowed}.")
-        return normalized
+        return normalize_language_code(value)
 
     @field_validator("role", mode="before")
     @classmethod
@@ -89,6 +86,17 @@ class UpdateUserRoleRequest(BaseModel):
         if normalized not in SUPPORTED_ROLES:
             raise ValueError("Role must be either 'user' or 'admin'.")
         return normalized
+
+
+class UpdateLanguageRequest(BaseModel):
+    """Payload used by an authenticated learner/admin to change preferred tutor language."""
+
+    preferred_language: str
+
+    @field_validator("preferred_language")
+    @classmethod
+    def validate_language(cls, value: str) -> str:
+        return normalize_language_code(value)
 
 
 class UserResponse(BaseModel):

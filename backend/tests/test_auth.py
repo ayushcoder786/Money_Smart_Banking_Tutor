@@ -423,3 +423,35 @@ def test_expired_jwt_is_rejected(client: TestClient) -> None:
     resp = client.get("/api/auth/me", headers={"Authorization": f"Bearer {expired_token}"})
     assert resp.status_code == 401
     assert "expired" in resp.json()["detail"].lower()
+
+
+def test_update_preferred_language_from_workspace(client: TestClient) -> None:
+    assert client.patch("/api/user/language", json={"preferred_language": "hi"}).status_code == 401
+
+    signup = _signup_user(client, "languser@example.com", role="user")
+    headers = {"Authorization": f"Bearer {signup['access_token']}"}
+    assert signup["user"]["preferred_language"] == "en"
+
+    invalid = client.patch("/api/user/language", headers=headers, json={"preferred_language": "fr"})
+    assert invalid.status_code == 422
+
+    updated = client.patch(
+        "/api/user/language",
+        headers=headers,
+        json={"preferred_language": "hinglish"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["preferred_language"] == "hinglish"
+
+    me = client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["preferred_language"] == "hinglish"
+
+    for state_lang in ("ta", "mr", "bn", "gu", "kn", "ml", "te", "pa", "or", "as", "lus", "ne"):
+        state_resp = client.patch(
+            "/api/user/language",
+            headers=headers,
+            json={"preferred_language": state_lang},
+        )
+        assert state_resp.status_code == 200
+        assert state_resp.json()["preferred_language"] == state_lang

@@ -22,6 +22,7 @@ from core.ai_client import (
     ollama_analyze_image,
 )
 from core.config import get_settings
+from core.languages import LANGUAGE_DIRECTIVES
 from database.mongodb import (
     create_rag_document,
     get_rag_document_by_id,
@@ -51,7 +52,6 @@ from models.rag_model import (
 )
 from service.gemini_service import (
     DOCUMENT_INSTRUCTIONS,
-    LANGUAGE_DIRECTIVES,
     TOPIC_INSTRUCTIONS,
 )
 

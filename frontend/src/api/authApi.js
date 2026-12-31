@@ -88,9 +88,6 @@ export function signupUser({
   fullName,
   email,
   password,
-  preferredLanguage,
-  role = "user",
-  adminInviteCode = "",
 }) {
   return request("/api/auth/signup", {
     method: "POST",
@@ -98,9 +95,6 @@ export function signupUser({
       full_name: fullName,
       email,
       password,
-      preferred_language: preferredLanguage,
-      role,
-      admin_invite_code: role === "admin" ? adminInviteCode : undefined,
     },
   });
 }
@@ -137,6 +131,14 @@ export function fetchUserWorkspace(token) {
   return request("/api/user/workspace", {
     method: "GET",
     token,
+  });
+}
+
+export function updatePreferredLanguage(token, preferredLanguage) {
+  return request("/api/user/language", {
+    method: "PATCH",
+    token,
+    body: { preferred_language: preferredLanguage },
   });
 }
 

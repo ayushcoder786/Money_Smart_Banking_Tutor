@@ -7,6 +7,7 @@ import {
   logoutUser,
   setStoredToken,
   signupUser,
+  updatePreferredLanguage,
 } from "../api/authApi";
 
 const AuthContext = createContext(null);
@@ -110,6 +111,18 @@ export function AuthProvider({ children }) {
 
   const clearNotice = useCallback(() => setNotice(""), []);
 
+  const changePreferredLanguage = useCallback(
+    async (preferredLanguage) => {
+      if (!token) {
+        throw new Error("No active JWT token found.");
+      }
+      const updatedUser = await updatePreferredLanguage(token, preferredLanguage);
+      setUser(updatedUser);
+      return updatedUser;
+    },
+    [token]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -122,6 +135,7 @@ export function AuthProvider({ children }) {
         signup,
         logout,
         verifySession,
+        changePreferredLanguage,
         clearNotice,
       }}
     >
